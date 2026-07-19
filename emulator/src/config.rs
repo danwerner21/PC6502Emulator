@@ -154,6 +154,13 @@ pub struct Config {
     #[serde(default = "default_rtc_epoch")]
     pub rtc_epoch: u64,
 
+    /// HTTP/WebSocket bind address for the video framebuffer server used by
+    /// the console+video on-demand launch path (`run-console-video.sh`).
+    /// Not a hardware parameter (unlike the OQ-numbered fields above) --
+    /// operational, like `disk_image`/`rom_hex` being overridable paths.
+    #[serde(default = "default_video_addr")]
+    pub video_addr: String,
+
     /// Path passed via `--config`, recorded for startup diagnostics.
     /// `None` means compiled defaults (no `--config` flag given). Not itself
     /// a config file key.
@@ -178,6 +185,7 @@ impl Default for Config {
             rom_hex: None,
             rtc_policy: RtcPolicy::Host,
             rtc_epoch: default_rtc_epoch(),
+            video_addr: default_video_addr(),
             config_path: None,
         }
     }
@@ -195,6 +203,10 @@ fn default_rtc_epoch() -> u64 {
     1_735_689_600 // 2025-01-01 00:00:00 UTC
 }
 
+fn default_video_addr() -> String {
+    "127.0.0.1:8090".to_string()
+}
+
 impl Config {
     pub fn load() -> Self {
         let args: Vec<String> = std::env::args().collect();
@@ -210,6 +222,9 @@ impl Config {
         }
         if let Ok(v) = std::env::var("PC6502_DISK_IMG") {
             cfg.disk_image = Some(v);
+        }
+        if let Ok(v) = std::env::var("PC6502_VIDEO_ADDR") {
+            cfg.video_addr = v;
         }
 
         cfg

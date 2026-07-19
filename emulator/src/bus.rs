@@ -5,6 +5,7 @@ use crate::mmu::{Mmu, IO_PHYSICAL_PAGE, ROM_PHYSICAL_PAGE};
 use crate::peripherals::Peripherals;
 use crate::rom::Rom;
 use crate::rtc::Rtc;
+use crate::video::{VideoCard, VIDEO_PHYSICAL_BASE, VIDEO_PHYSICAL_PAGE_START};
 pub use crate::xt_ide::XtIde;
 
 /// PC6502 system bus.
@@ -36,6 +37,7 @@ pub struct Bus {
     xt_ide: XtIde,
     rtc: Rtc,
     peripherals: Peripherals,
+    video: VideoCard,
     open_bus: u8,
     /// OQ-R0.7 — when true, I/O/ROM decode is derived from the *physical*
     /// page after MMU translation for every address, so a task that remaps a
@@ -57,6 +59,7 @@ impl Bus {
             xt_ide: XtIde::new(disk, open_bus),
             rtc: Rtc::new(cfg),
             peripherals: Peripherals::new(open_bus),
+            video: VideoCard::new(),
             open_bus,
             io_rom_always: cfg.io_rom_always,
         }
@@ -112,7 +115,15 @@ impl Bus {
         }
     }
 
+    /// Route `phys` to the video card (`$F8`-`$FF`) or plain RAM. Shared by
+    /// both bus paths: `read_physical`/`write_physical`'s catch-all
+    /// (`io_rom_always`) and `phys_read`/`ram_write`'s direct callers
+    /// (default identity-mapped path).
     fn ram_write(&mut self, phys: usize, val: u8) {
+        if (phys >> 12) as u8 >= VIDEO_PHYSICAL_PAGE_START {
+            self.video.write(phys as u32 - VIDEO_PHYSICAL_BASE, val);
+            return;
+        }
         if phys < self.ram.len() {
             self.ram[phys] = val;
         }
@@ -195,15 +206,25 @@ impl Bus {
         &mut self.xt_ide
     }
 
-    /// Read directly from the physical RAM array by physical address,
-    /// bypassing MMU translation and I/O/ROM decode. Used internally once a
-    /// physical page is already known to be plain RAM, and by gate tests to
-    /// verify physical memory written through MMU mappings.
+    /// Read directly from physical memory by physical address, bypassing
+    /// MMU translation and I/O/ROM decode. Used internally once a physical
+    /// page is already known to be plain RAM or video (BR-9 holes and pages
+    /// below the video card still fall through to open-bus), and by gate
+    /// tests to verify physical memory written through MMU mappings.
     pub fn phys_read(&self, phys: usize) -> u8 {
+        if (phys >> 12) as u8 >= VIDEO_PHYSICAL_PAGE_START {
+            return self.video.read(phys as u32 - VIDEO_PHYSICAL_BASE);
+        }
         if phys < self.ram.len() {
             self.ram[phys]
         } else {
             self.open_bus
         }
+    }
+
+    /// The memory-mapped video card (physical pages `$F8`-`$FF`), for the
+    /// video server / frame-rendering frontend and gate tests.
+    pub fn video(&self) -> &VideoCard {
+        &self.video
     }
 }

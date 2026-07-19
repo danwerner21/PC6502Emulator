@@ -111,6 +111,48 @@ where `my.toml` sets `rom_bank = "video"` (see §Configuration below).
 The VIDEO ROM runs the IDE loader automatically; after ~1–2 seconds the
 DOS/65 banner and `A>` appear on stdout.
 
+**Video card output (e.g. WYRMHOLD):**
+
+DOS/65 and Supermon always run over the ACIA/serial console (`rom_bank =
+"base"`) — that's the correct, unchanged path. The memory-mapped video
+card (physical pages `$F8`-`$FF`) is a separate, additive output used only
+by applications that drive it directly; it has nothing to do with the
+`rom_bank = "video"` boot-ROM bank above despite the similar name (that
+bank selects `CONSOLE=$13`, which routes DOS/65's *own* text through the
+video driver instead of ACIA and stops serial output after the banner —
+not what you want for this).
+
+```bash
+scripts/run-console-video.sh            # defaults to config/default.toml
+```
+
+This starts the console (this terminal, same as the minimal example above)
+and a web viewer of the video card as one on-demand session — nothing is
+left running once you exit (Ctrl-C/Ctrl-D). At the base ROM's Supermon
+prompt (blocks silently on input — it does not print a spontaneous `>`),
+type `G FB9A` to invoke the same 60-sector IDE loader the VIDEO ROM bank
+runs automatically (`PC6502_firmware_source/6502PCbios.lst:2726` — this
+address is specific to the current `PC6502BIOS`-defined base-bank build;
+re-derive it from a fresh `.lst` if the ROM is ever reassembled). This
+reaches `A>` the same as the VIDEO ROM path above, but keeps `CONSOLE=$04`
+(ACIA) the whole time. Then run `WYRMHOLD` and open the printed URL
+(`http://127.0.0.1:8090/` by default, `video_addr` in the config) in a
+browser to see it render live. `GET /frame` returns a single BMP snapshot
+for non-interactive checks. Change the bind address with `video_addr` in
+your config or the `PC6502_VIDEO_ADDR` env var.
+
+Known limitation: wyrmhold's title screen waits for a keypress
+(`DOS65_OS/software/wyrmhold/ui.asm` `getkey`) before the in-game viewport
+renders, but its keyboard reads (`FC_CHRIN`) are hardcoded to function 20
+in the firmware dispatch table — the video console's own (PS/2) keyboard
+handler — regardless of `CONSOLE`/ROM bank. This emulator has no PS/2
+scancode-injection path for that console (a separate, pre-existing gap;
+see `specifications/memory-mapped-video-investigation.md` §6.3), so typing
+at this ACIA/serial terminal cannot advance past the title screen — the
+same wall a real human at this console hits. The title screen itself
+(chargen-uploaded tile glyphs, direct-VRAM scene fills) does render
+correctly and is real, substantial video-card output.
+
 ---
 
 ## Configuration
@@ -125,6 +167,7 @@ Copy `config/default.toml` and edit as needed:
 | `open_bus.value` | `0xEA` | `0xFF` is the other common candidate; never `0x00` |
 | `disk_image` | *(unset)* | Set to `"disk_image/disk.img"` (or use env var) |
 | `rom_hex` | *(unset)* | Set to path of `rom.hex` (or use env var) |
+| `video_addr` | `"127.0.0.1:8090"` | HTTP/WS bind address for `--video` (or `PC6502_VIDEO_ADDR`) |
 
 Pass your config with `--config path/to/my.toml`. Keys absent from the
 file fall back to compiled defaults.

@@ -6,10 +6,13 @@ pub mod config;
 pub mod cpu;
 pub mod disk;
 pub mod emulator;
+pub mod font;
 pub mod mmu;
 pub mod peripherals;
 pub mod rom;
 pub mod rtc;
+pub mod video;
+pub mod video_server;
 pub mod xt_ide;
 
 pub use config::Config;

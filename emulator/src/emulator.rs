@@ -3,8 +3,10 @@ use crate::config::{Config, RomBank};
 use crate::cpu::Cpu;
 use crate::disk::DiskImage;
 use crate::rom::Rom;
+use crate::video_server::SharedVideo;
 use std::sync::mpsc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 /// Top-level machine: owns the CPU, bus, and all peripherals.
 pub struct Machine {
@@ -194,6 +196,20 @@ impl Machine {
     /// Run with RESET, feed stdin into ACIA RX, and drain ACIA output to
     /// stdout in a loop. Ctrl-C and Ctrl-D from stdin exit the loop cleanly.
     pub fn run(&mut self) {
+        self.run_loop(None);
+    }
+
+    /// Like `run()`, but also publishes a `VideoCard` snapshot into `shared`
+    /// on a throttled cadence, for a concurrently-running video server
+    /// (`video_server::spawn`) to decode/serve frames from. Console/ACIA
+    /// behavior is identical to `run()` -- video is a purely additive
+    /// observer, per the architecture note that DOS/65 and the monitor stay
+    /// on ACIA/serial and the video card is a separate output path.
+    pub fn run_with_video(&mut self, shared: SharedVideo) {
+        self.run_loop(Some(shared));
+    }
+
+    fn run_loop(&mut self, video: Option<SharedVideo>) {
         {
             let bus = &mut self.bus;
             self.cpu.reset(|addr| bus.read(addr));
@@ -216,6 +232,8 @@ impl Machine {
         let mut total: u64 = 0;
         let mut next_debug_at: u64 = 1000;
         let mut last_acia_byte: Option<u8> = None;
+        let mut last_video_publish = Instant::now();
+        const VIDEO_PUBLISH_INTERVAL: Duration = Duration::from_millis(50);
 
         loop {
             total += self.step_one() as u64;
@@ -242,6 +260,13 @@ impl Machine {
             }
             if exit_requested {
                 break;
+            }
+
+            if let Some(shared) = &video {
+                if last_video_publish.elapsed() >= VIDEO_PUBLISH_INTERVAL {
+                    *shared.lock().unwrap() = self.bus.video().clone();
+                    last_video_publish = Instant::now();
+                }
             }
 
             if self.debug {
