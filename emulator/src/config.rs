@@ -204,7 +204,7 @@ fn default_rtc_epoch() -> u64 {
 }
 
 fn default_video_addr() -> String {
-    "127.0.0.1:8090".to_string()
+    "0.0.0.0:8090".to_string()
 }
 
 impl Config {

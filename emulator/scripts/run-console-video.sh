@@ -35,7 +35,7 @@ bash "$SCRIPT_DIR/ensure-local-cargo-target.sh" >/dev/null
 
 cd "$CRATE_DIR"
 echo "Config: $CONFIG_FILE"
-echo "Video will be served per that config's video_addr (default http://127.0.0.1:8090/)."
+echo "Video will be served per that config's video_addr (default 0.0.0.0:8090 -- browse to this host's real IP/hostname, not 127.0.0.1, from a remote machine)."
 echo "Console is this terminal: at the Supermon prompt type 'G FB9A' to reach A>, then run WYRMHOLD."
 echo "Ctrl-C or Ctrl-D exits the whole session (console + video)."
 echo

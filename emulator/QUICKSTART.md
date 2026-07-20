@@ -136,10 +136,12 @@ address is specific to the current `PC6502BIOS`-defined base-bank build;
 re-derive it from a fresh `.lst` if the ROM is ever reassembled). This
 reaches `A>` the same as the VIDEO ROM path above, but keeps `CONSOLE=$04`
 (ACIA) the whole time. Then run `WYRMHOLD` and open the printed URL
-(`http://127.0.0.1:8090/` by default, `video_addr` in the config) in a
-browser to see it render live. `GET /frame` returns a single BMP snapshot
-for non-interactive checks. Change the bind address with `video_addr` in
-your config or the `PC6502_VIDEO_ADDR` env var.
+(binds `0.0.0.0:8090` by default, `video_addr` in the config) in a
+browser to see it render live. From a remote machine, browse to this
+host's actual IP/hostname, not `127.0.0.1`/`0.0.0.0` -- those only resolve
+on the host itself. `GET /frame` returns a single BMP snapshot for
+non-interactive checks. Change the bind address with `video_addr` in your
+config or the `PC6502_VIDEO_ADDR` env var.
 
 Known limitation: wyrmhold's title screen waits for a keypress
 (`DOS65_OS/software/wyrmhold/ui.asm` `getkey`) before the in-game viewport
@@ -167,7 +169,7 @@ Copy `config/default.toml` and edit as needed:
 | `open_bus.value` | `0xEA` | `0xFF` is the other common candidate; never `0x00` |
 | `disk_image` | *(unset)* | Set to `"disk_image/disk.img"` (or use env var) |
 | `rom_hex` | *(unset)* | Set to path of `rom.hex` (or use env var) |
-| `video_addr` | `"127.0.0.1:8090"` | HTTP/WS bind address for `--video` (or `PC6502_VIDEO_ADDR`) |
+| `video_addr` | `"0.0.0.0:8090"` | HTTP/WS bind address for `--video` (or `PC6502_VIDEO_ADDR`); remote viewers must browse to this host's real IP/hostname, not `127.0.0.1` |
 
 Pass your config with `--config path/to/my.toml`. Keys absent from the
 file fall back to compiled defaults.
