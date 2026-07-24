@@ -241,6 +241,40 @@ impl Machine {
         loop {
             total += self.step_one() as u64;
 
+            // Yield every instruction so sibling OS threads (video_server.rs's
+            // WebSocket reader thread; spawn_stdin_reader's thread) get a
+            // scheduling opportunity. Nothing else in this loop ever blocks
+            // -- step_one() and every try_iter() drain below are
+            // non-blocking -- so without this it runs as a tight,
+            // always-runnable spin that can starve sibling threads under
+            // real OS scheduling. Confirmed via direct KBD_DAT/KBD_ST
+            // tracing (pe-eqzs): with this loop never yielding, a scancode
+            // pushed by the WS reader thread sat in the keyboard queue with
+            // zero further status polls -- i.e. firmware's own getkey
+            // polling loop stopped running entirely -- for 30-90+ real
+            // seconds; the same trace with incidental scheduling
+            // opportunities (host process substitutions that happened to
+            // yield periodically) showed polling and delivery resume
+            // immediately. Direct, synchronous `Bus::push_scancode` calls
+            // (as this crate's step_one()-driven gate tests use) never
+            // touch that thread, so no such test can see this class of bug.
+            // This fix measurably improves the failure mode (from "the WS
+            // thread can go without a scheduling turn indefinitely" to
+            // "yields every instruction, same as any cooperative thread
+            // should") and was sufficient in every repeat of the original,
+            // uncontended reproduction. It is not a substitute for real OS
+            // scheduling fairness: under severe *host-level* contention
+            // (many unrelated runnable threads competing for the same
+            // cores), delivery can still take a long time to win a
+            // scheduling turn, since yield_now() is a hint, not a
+            // guarantee. Yielding only every N instructions was also tried
+            // (N=256) and measured meaningfully better throughput, but was
+            // not reliable even under light contention; every instruction
+            // is the smallest interval and the only cadence that held up
+            // under repeat testing. This emulator still runs at a large
+            // multiple of the real hardware's 1 MHz clock with it.
+            std::thread::yield_now();
+
             // Drain buffered serial output to stdout
             let out = self.bus.acia_mut().drain_output();
             if !out.is_empty() {
