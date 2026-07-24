@@ -196,20 +196,23 @@ impl Machine {
     /// Run with RESET, feed stdin into ACIA RX, and drain ACIA output to
     /// stdout in a loop. Ctrl-C and Ctrl-D from stdin exit the loop cleanly.
     pub fn run(&mut self) {
-        self.run_loop(None);
+        self.run_loop(None, None);
     }
 
     /// Like `run()`, but also publishes a `VideoCard` snapshot into `shared`
     /// on a throttled cadence, for a concurrently-running video server
-    /// (`video_server::spawn`) to decode/serve frames from. Console/ACIA
-    /// behavior is identical to `run()` -- video is a purely additive
-    /// observer, per the architecture note that DOS/65 and the monitor stay
-    /// on ACIA/serial and the video card is a separate output path.
-    pub fn run_with_video(&mut self, shared: SharedVideo) {
-        self.run_loop(Some(shared));
+    /// (`video_server::spawn`) to decode/serve frames from, and drains real
+    /// host keystrokes relayed from that server's WebSocket (`keyboard`)
+    /// into the Multi-I/O keyboard controller every tick. Console/ACIA
+    /// behavior is identical to `run()` -- video/keyboard are a purely
+    /// additive observer/input path, per the architecture note that DOS/65
+    /// and the monitor stay on ACIA/serial and the video card (plus its
+    /// keyboard) is a separate path.
+    pub fn run_with_video(&mut self, shared: SharedVideo, keyboard: mpsc::Receiver<u8>) {
+        self.run_loop(Some(shared), Some(keyboard));
     }
 
-    fn run_loop(&mut self, video: Option<SharedVideo>) {
+    fn run_loop(&mut self, video: Option<SharedVideo>, keyboard: Option<mpsc::Receiver<u8>>) {
         {
             let bus = &mut self.bus;
             self.cpu.reset(|addr| bus.read(addr));
@@ -266,6 +269,17 @@ impl Machine {
                 if last_video_publish.elapsed() >= VIDEO_PUBLISH_INTERVAL {
                     *shared.lock().unwrap() = self.bus.video().clone();
                     last_video_publish = Instant::now();
+                }
+            }
+
+            // Deliver real host keystrokes (relayed from the video server's
+            // WebSocket) into the Multi-I/O keyboard controller. Drained
+            // every tick, unthrottled unlike video publish -- input latency
+            // matters for interactive play and this is a cheap non-blocking
+            // channel drain, not an expensive snapshot clone.
+            if let Some(kbd) = &keyboard {
+                for byte in kbd.try_iter() {
+                    self.bus.push_scancode(byte);
                 }
             }
 

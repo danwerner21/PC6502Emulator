@@ -38,6 +38,12 @@
 // this bead's VideoCard model exists to support. Reaching the in-game
 // viewport itself is not asserted here; see the bead's close report for
 // how this was verified in a real interactive session instead.
+//
+// UPDATE (pe-ke69): the scancode-injection gap named above is now closed --
+// see `wyrmhold_injected_scancode_dismisses_title_and_reaches_new_game`
+// below, which drives the real Multi-I/O keyboard controller model
+// (`Bus::push_scancode`, decoded by the real, unmodified bios_multi.asm
+// KBD_DECODE engine) and proves the title screen actually dismisses.
 
 use emulator::bus::Bus;
 use emulator::config::{Config, RomBank};
@@ -195,4 +201,84 @@ fn wyrmhold_startup_uploads_chargen_and_paints_title_scene_to_video_card() {
     // frame (sanity check that this isn't a degenerate all-background image).
     let rgb = decode_frame(machine.bus.video());
     assert!(rgb.iter().any(|&b| b != 0), "decoded frame must not be entirely black/blank");
+}
+
+// pe-ke69: real, hardware-accurate keyboard input reaching the running 6502
+// program. Drives the real, unmodified WYRMHOLD.COM's title screen past its
+// keypress wait using only `Bus::push_scancode` -- the same Multi-I/O
+// output-buffer queue a real WebSocket-relayed browser keystroke lands in
+// (video_server.rs's WS reader thread -> the keyboard channel ->
+// `Machine::run_loop` -> this same call) -- decoded by the real,
+// unmodified bios_multi.asm KBD_DECODE engine, not a bypass into wyrmhold's
+// input variables directly.
+#[test]
+fn wyrmhold_injected_scancode_dismisses_title_and_reaches_new_game() {
+    let Some(mut machine) = boot_to_a_prompt() else {
+        eprintln!(
+            "wyrmhold_injected_scancode_dismisses_title_and_reaches_new_game: \
+             skipped (rom.hex/disk.img not found)"
+        );
+        return;
+    };
+
+    machine.bus.acia_mut().inject_rx_bytes(b"WYRMHOLD\r");
+
+    const MAX_DISPATCH_CYCLES: u64 = 20_000_000;
+    let mut total: u64 = 0;
+    let mut dispatched = false;
+    while total < MAX_DISPATCH_CYCLES {
+        total += machine.step_one() as u64;
+        if machine.cpu.pc == 0x0800 {
+            dispatched = true;
+            break;
+        }
+    }
+    assert!(
+        dispatched,
+        "WYRMHOLD was not dispatched to the TEA ($0800) within {MAX_DISPATCH_CYCLES} cycles"
+    );
+
+    // new_game's real assembled address (wyrmhold.lst:590, "000851  1
+    // new_game:" -- ca65 listing addresses match CPU addresses directly
+    // since the program is .ORG $0800 with no further relocation). Reached
+    // only via title_loop_outer's `JSR title_screen` returning, i.e. only
+    // after a real decoded keypress dismisses the title's @spin wait
+    // (wyrmhold.asm:35-38,65-69).
+    const NEW_GAME_PC: u16 = 0x0824;
+
+    // title_screen (wyrmhold.asm:45-73) spends its first ~40 ticks plus a
+    // drainkeys call deliberately discarding any keys (the "no intro on
+    // 2nd run" fix -- swallows a stray Enter from program launch) before it
+    // ever looks at a key to dismiss the screen. A single injected scancode
+    // could land during that discard window and be silently thrown away,
+    // so this re-injects periodically (like a human holding a key down)
+    // rather than assuming an exact cycle count for that window -- the
+    // same reason the browser JS resends the make code on OS key-repeat.
+    //
+    // 'w' make/break (bios_multi.asm KBD_MAPSTD scancode $1D -> 'w', the
+    // "move up" key per wyrmhold.asm:128-134) -- the exact bytes the
+    // browser JS sends for a real W keydown+keyup.
+    const MAX_TOTAL_CYCLES: u64 = 30_000_000;
+    const REINJECT_EVERY_CYCLES: u64 = 200_000;
+    let mut total: u64 = 0;
+    let mut next_inject_at: u64 = 0;
+    let mut reached_new_game = false;
+    while total < MAX_TOTAL_CYCLES {
+        if total >= next_inject_at {
+            machine.bus.push_scancode(0x1D); // 'w' make
+            machine.bus.push_scancode(0xF0); // break prefix
+            machine.bus.push_scancode(0x1D); // 'w' break
+            next_inject_at = total + REINJECT_EVERY_CYCLES;
+        }
+        total += machine.step_one() as u64;
+        if machine.cpu.pc == NEW_GAME_PC {
+            reached_new_game = true;
+            break;
+        }
+    }
+    assert!(
+        reached_new_game,
+        "title screen never dismissed: PC did not reach new_game (${NEW_GAME_PC:04X}) within \
+         {MAX_TOTAL_CYCLES} cycles after repeated 'w' scancode injection via Bus::push_scancode"
+    );
 }

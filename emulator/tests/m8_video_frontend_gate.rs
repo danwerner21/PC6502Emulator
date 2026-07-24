@@ -112,17 +112,22 @@ fn encode_bmp_has_correct_header_and_pixel_data() {
 
 /// Bind an ephemeral local port and start the real HTTP/WS server, for
 /// end-to-end wire-format tests (not just calling decode_frame directly).
-fn start_test_server() -> (std::net::SocketAddr, Arc<Mutex<VideoCard>>) {
+/// The returned `Receiver<u8>` is the CPU-loop side of the keyboard
+/// hand-off channel (pe-ke69); most tests in this file ignore it, but it
+/// must stay alive for the duration of the test or `Sender::send` in the
+/// server's WS reader thread would start erroring.
+fn start_test_server() -> (std::net::SocketAddr, Arc<Mutex<VideoCard>>, std::sync::mpsc::Receiver<u8>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
     let addr = listener.local_addr().unwrap();
     let shared: Arc<Mutex<VideoCard>> = Arc::new(Mutex::new(VideoCard::new()));
-    spawn_listener(listener, Arc::clone(&shared));
-    (addr, shared)
+    let (kbd_tx, kbd_rx) = std::sync::mpsc::channel();
+    spawn_listener(listener, Arc::clone(&shared), kbd_tx);
+    (addr, shared, kbd_rx)
 }
 
 #[test]
 fn http_frame_endpoint_serves_a_valid_bmp_matching_video_state() {
-    let (addr, shared) = start_test_server();
+    let (addr, shared, _kbd_rx) = start_test_server();
     {
         let mut video = shared.lock().unwrap();
         poke_cell(&mut video, 2, 3, b'Z', 0x0F);
@@ -157,7 +162,7 @@ fn http_frame_endpoint_serves_a_valid_bmp_matching_video_state() {
 
 #[test]
 fn http_root_serves_html_viewer_page() {
-    let (addr, _shared) = start_test_server();
+    let (addr, _shared, _kbd_rx) = start_test_server();
     let mut stream = TcpStream::connect(addr).expect("connect to /");
     stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     stream
@@ -174,7 +179,7 @@ fn http_root_serves_html_viewer_page() {
 
 #[test]
 fn unknown_path_returns_404() {
-    let (addr, _shared) = start_test_server();
+    let (addr, _shared, _kbd_rx) = start_test_server();
     let mut stream = TcpStream::connect(addr).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     stream
@@ -188,7 +193,7 @@ fn unknown_path_returns_404() {
 
 #[test]
 fn websocket_endpoint_pushes_a_frame_matching_video_state() {
-    let (addr, shared) = start_test_server();
+    let (addr, shared, _kbd_rx) = start_test_server();
     {
         let mut video = shared.lock().unwrap();
         poke_cell(&mut video, 5, 6, b'Q', 0x0F);
@@ -198,8 +203,12 @@ fn websocket_endpoint_pushes_a_frame_matching_video_state() {
     let (mut socket, _response) =
         tungstenite::connect(url).expect("WS client handshake against our own server");
 
-    // Push-only server (see video_server.rs's own doc comment): the first
-    // inbound message is a real frame, not a control/ping round trip.
+    // Server -> client is still a plain stream of frame pushes (the
+    // connection is bidirectional now -- pe-ke69 added client -> server
+    // scancode messages on the same socket, see
+    // websocket_client_scancode_bytes_reach_keyboard_channel below -- but
+    // frame delivery itself is unchanged): the first inbound message is a
+    // real frame, not a control/ping round trip.
     let msg = loop {
         match socket.read().expect("read a WS frame") {
             tungstenite::Message::Binary(data) => break data,
@@ -216,4 +225,44 @@ fn websocket_endpoint_pushes_a_frame_matching_video_state() {
 
     let expected_rgb = decode_frame(&shared.lock().unwrap());
     assert_eq!(&msg[4..], expected_rgb.as_slice(), "WS-served pixels must match decode_frame on the shared state");
+}
+
+// pe-ke69: real keyboard input via the video server's WebSocket. A client
+// (browser JS or, here, a real tungstenite client) sends raw PS/2 scancode
+// bytes as a binary WS message; the server's dedicated reader thread must
+// forward every byte to the keyboard channel, in order, for the CPU loop to
+// drain into the Multi-I/O controller (`Bus::push_scancode`).
+//
+// Gives the connection realistic lifetime before exercising the read path
+// (per this project's own past lesson recorded for this exact feature: a
+// scancode sent immediately after connecting can race a reader thread's
+// first `read()` and succeed even if a read-timeout desync bug is present,
+// masking it) by reading a couple of pushed frames first.
+#[test]
+fn websocket_client_scancode_bytes_reach_keyboard_channel() {
+    let (addr, _shared, kbd_rx) = start_test_server();
+    let url = format!("ws://{addr}/ws");
+    let (mut socket, _response) =
+        tungstenite::connect(url).expect("WS client handshake against our own server");
+
+    for _ in 0..3 {
+        socket.read().expect("read a pushed video frame");
+    }
+
+    // 'w' make code, then its break sequence -- exactly what the browser
+    // JS sends for a keydown+keyup of the W key (bios_multi.asm KBD_MAPSTD
+    // scancode $1D).
+    socket
+        .send(tungstenite::Message::Binary(vec![0x1D, 0xF0, 0x1D].into()))
+        .expect("send scancode bytes over WS");
+
+    let mut received = Vec::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while received.len() < 3 && std::time::Instant::now() < deadline {
+        match kbd_rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(b) => received.push(b),
+            Err(_) => continue,
+        }
+    }
+    assert_eq!(received, vec![0x1D, 0xF0, 0x1D], "scancode bytes must arrive at the keyboard channel in order");
 }

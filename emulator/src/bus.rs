@@ -227,4 +227,14 @@ impl Bus {
     pub fn video(&self) -> &VideoCard {
         &self.video
     }
+
+    /// Deliver one raw PS/2 scancode byte to the Multi-I/O keyboard
+    /// controller's output buffer, as if a real keyboard sent it
+    /// unsolicited (pe-ke69). The `run_loop` drains the video server's
+    /// keyboard channel into this once per tick; gate tests call it
+    /// directly to simulate a real host keystroke through the same
+    /// hardware-accurate $E3FE/$E3FF path real firmware polls.
+    pub fn push_scancode(&mut self, byte: u8) {
+        self.peripherals.push_scancode(byte);
+    }
 }
