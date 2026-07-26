@@ -76,6 +76,15 @@ fn mode_indy<R: FnMut(u16) -> u8>(cpu: &mut Cpu, read: &mut R) -> (u16, u32) {
     (addr, p)
 }
 
+// 65C02: zero-page indirect, no index -- "(zp)".
+#[inline]
+fn mode_zpind<R: FnMut(u16) -> u8>(cpu: &mut Cpu, read: &mut R) -> (u16, u32) {
+    let zp = fetch(cpu, read);
+    let lo = read(zp as u16) as u16;
+    let hi = read(zp.wrapping_add(1) as u16) as u16;
+    ((hi << 8) | lo, 0)
+}
+
 // ── Stack helpers ──────────────────────────────────────────────────────────────
 
 #[inline]
@@ -221,6 +230,7 @@ where
         0xB9 => { let (a,p) = mode_absy(cpu, read);let v = read(a); op_lda(cpu, v); 4+p }
         0xA1 => { let (a,_) = mode_indx(cpu, read);let v = read(a); op_lda(cpu, v); 6 }
         0xB1 => { let (a,p) = mode_indy(cpu, read);let v = read(a); op_lda(cpu, v); 5+p }
+        0xB2 => { let (a,_) = mode_zpind(cpu, read);let v = read(a); op_lda(cpu, v); 5 } // 65C02 LDA (zp)
         // ── LDX ──
         0xA2 => { let v = fetch(cpu, read);                  op_ldx(cpu, v); 2 }
         0xA6 => { let (a,_) = mode_zp(cpu, read);  let v = read(a); op_ldx(cpu, v); 3 }
@@ -241,6 +251,7 @@ where
         0x99 => { let (a,_) = mode_absy(cpu, read);write(a, cpu.a); 5 }
         0x81 => { let (a,_) = mode_indx(cpu, read);write(a, cpu.a); 6 }
         0x91 => { let (a,_) = mode_indy(cpu, read);write(a, cpu.a); 6 }
+        0x92 => { let (a,_) = mode_zpind(cpu, read);write(a, cpu.a); 5 } // 65C02 STA (zp)
         // ── STX ──
         0x86 => { let (a,_) = mode_zp(cpu, read);  write(a, cpu.x); 3 }
         0x96 => { let (a,_) = mode_zpy(cpu, read); write(a, cpu.x); 4 }
@@ -258,6 +269,7 @@ where
         0x79 => { let (a,p) = mode_absy(cpu, read);let v = read(a); op_adc(cpu, v); 4+p }
         0x61 => { let (a,_) = mode_indx(cpu, read);let v = read(a); op_adc(cpu, v); 6 }
         0x71 => { let (a,p) = mode_indy(cpu, read);let v = read(a); op_adc(cpu, v); 5+p }
+        0x72 => { let (a,_) = mode_zpind(cpu, read);let v = read(a); op_adc(cpu, v); 5 } // 65C02 ADC (zp)
         // ── SBC ──
         0xE9 => { let v = fetch(cpu, read);                  op_sbc(cpu, v); 2 }
         0xE5 => { let (a,_) = mode_zp(cpu, read);  let v = read(a); op_sbc(cpu, v); 3 }
@@ -267,6 +279,7 @@ where
         0xF9 => { let (a,p) = mode_absy(cpu, read);let v = read(a); op_sbc(cpu, v); 4+p }
         0xE1 => { let (a,_) = mode_indx(cpu, read);let v = read(a); op_sbc(cpu, v); 6 }
         0xF1 => { let (a,p) = mode_indy(cpu, read);let v = read(a); op_sbc(cpu, v); 5+p }
+        0xF2 => { let (a,_) = mode_zpind(cpu, read);let v = read(a); op_sbc(cpu, v); 5 } // 65C02 SBC (zp)
         // ── AND ──
         0x29 => { let v = fetch(cpu, read);                  op_and(cpu, v); 2 }
         0x25 => { let (a,_) = mode_zp(cpu, read);  let v = read(a); op_and(cpu, v); 3 }
@@ -276,6 +289,7 @@ where
         0x39 => { let (a,p) = mode_absy(cpu, read);let v = read(a); op_and(cpu, v); 4+p }
         0x21 => { let (a,_) = mode_indx(cpu, read);let v = read(a); op_and(cpu, v); 6 }
         0x31 => { let (a,p) = mode_indy(cpu, read);let v = read(a); op_and(cpu, v); 5+p }
+        0x32 => { let (a,_) = mode_zpind(cpu, read);let v = read(a); op_and(cpu, v); 5 } // 65C02 AND (zp)
         // ── ORA ──
         0x09 => { let v = fetch(cpu, read);                  op_ora(cpu, v); 2 }
         0x05 => { let (a,_) = mode_zp(cpu, read);  let v = read(a); op_ora(cpu, v); 3 }
@@ -285,6 +299,7 @@ where
         0x19 => { let (a,p) = mode_absy(cpu, read);let v = read(a); op_ora(cpu, v); 4+p }
         0x01 => { let (a,_) = mode_indx(cpu, read);let v = read(a); op_ora(cpu, v); 6 }
         0x11 => { let (a,p) = mode_indy(cpu, read);let v = read(a); op_ora(cpu, v); 5+p }
+        0x12 => { let (a,_) = mode_zpind(cpu, read);let v = read(a); op_ora(cpu, v); 5 } // 65C02 ORA (zp)
         // ── EOR ──
         0x49 => { let v = fetch(cpu, read);                  op_eor(cpu, v); 2 }
         0x45 => { let (a,_) = mode_zp(cpu, read);  let v = read(a); op_eor(cpu, v); 3 }
@@ -294,6 +309,7 @@ where
         0x59 => { let (a,p) = mode_absy(cpu, read);let v = read(a); op_eor(cpu, v); 4+p }
         0x41 => { let (a,_) = mode_indx(cpu, read);let v = read(a); op_eor(cpu, v); 6 }
         0x51 => { let (a,p) = mode_indy(cpu, read);let v = read(a); op_eor(cpu, v); 5+p }
+        0x52 => { let (a,_) = mode_zpind(cpu, read);let v = read(a); op_eor(cpu, v); 5 } // 65C02 EOR (zp)
         // ── BIT ──
         0x24 => { let (a,_) = mode_zp(cpu, read);  let v = read(a); op_bit(cpu, v); 3 }
         0x2C => { let (a,_) = mode_abs(cpu, read); let v = read(a); op_bit(cpu, v); 4 }
@@ -306,6 +322,7 @@ where
         0xD9 => { let (a,p) = mode_absy(cpu, read);let v = read(a); op_cmp(cpu, cpu.a, v); 4+p }
         0xC1 => { let (a,_) = mode_indx(cpu, read);let v = read(a); op_cmp(cpu, cpu.a, v); 6 }
         0xD1 => { let (a,p) = mode_indy(cpu, read);let v = read(a); op_cmp(cpu, cpu.a, v); 5+p }
+        0xD2 => { let (a,_) = mode_zpind(cpu, read);let v = read(a); op_cmp(cpu, cpu.a, v); 5 } // 65C02 CMP (zp)
         // ── CPX ──
         0xE0 => { let v = fetch(cpu, read);                  op_cmp(cpu, cpu.x, v); 2 }
         0xE4 => { let (a,_) = mode_zp(cpu, read);  let v = read(a); op_cmp(cpu, cpu.x, v); 3 }
@@ -431,9 +448,202 @@ where
         0x68 => { let v = pull(cpu, read); cpu.a = v; cpu.p.set_nz(v); 4 }           // PLA
         0x08 => { let p = cpu.p.0 | flags::B | flags::U; push(cpu, write, p); 3 }   // PHP
         0x28 => { let p = pull(cpu, read); cpu.p.0 = p | flags::U; 4 }               // PLP
+        // ── 65C02 additions ──
+        0xDA => { let x = cpu.x; push(cpu, write, x); 3 }                            // PHX
+        0xFA => { let v = pull(cpu, read); cpu.x = v; cpu.p.set_nz(v); 4 }           // PLX
+        0x5A => { let y = cpu.y; push(cpu, write, y); 3 }                            // PHY
+        0x7A => { let v = pull(cpu, read); cpu.y = v; cpu.p.set_nz(v); 4 }           // PLY
+        0x1A => { let v = cpu.a.wrapping_add(1); cpu.p.set_nz(v); cpu.a = v; 2 }     // INC A
+        0x3A => { let v = cpu.a.wrapping_sub(1); cpu.p.set_nz(v); cpu.a = v; 2 }     // DEC A
+        0x80 => { 2 + branch(cpu, read, true) }                                      // BRA
+        0x64 => { let (a,_) = mode_zp(cpu, read);  write(a, 0); 3 }                  // STZ zp
+        0x74 => { let (a,_) = mode_zpx(cpu, read); write(a, 0); 4 }                  // STZ zp,X
+        0x9C => { let (a,_) = mode_abs(cpu, read); write(a, 0); 4 }                  // STZ abs
+        0x9E => { let (a,_) = mode_absx(cpu, read);write(a, 0); 5 }                  // STZ abs,X
         // ── NOP ──
         0xEA => 2,
         // ── Illegal / undocumented: treat as 2-cycle NOP ──
         _ => 2,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Mem(Vec<u8>);
+    impl Mem {
+        fn new() -> Self {
+            Mem(vec![0u8; 0x10000])
+        }
+        fn load(&mut self, addr: u16, bytes: &[u8]) {
+            for (i, &b) in bytes.iter().enumerate() {
+                self.0[addr as usize + i] = b;
+            }
+        }
+    }
+
+    fn new_cpu_at(pc: u16) -> Cpu {
+        let mut cpu = Cpu::new();
+        cpu.pc = pc;
+        cpu
+    }
+
+    fn run(cpu: &mut Cpu, mem: &mut Mem, steps: usize) {
+        // Safety: mirrors emulator.rs's Machine::step_one -- read and write
+        // callbacks are invoked sequentially by execute(), never
+        // concurrently, so aliasing this pointer is sound.
+        let mem_ptr: *mut Mem = mem;
+        for _ in 0..steps {
+            execute(
+                cpu,
+                &mut |a: u16| unsafe { (&(*mem_ptr).0)[a as usize] },
+                &mut |a: u16, v: u8| unsafe { (&mut (*mem_ptr).0)[a as usize] = v },
+            );
+        }
+    }
+
+    // Mirrors wyrmhold's title_screen @settle bracket (wyrmhold.asm:55-63):
+    // PHX / (X clobbered by callees) / PLX must restore X exactly. Before
+    // this bead, $DA/$FA fell through to the illegal-opcode 2-cycle-NOP
+    // wildcard, so PHX never pushed and PLX never restored -- this is
+    // pe-fa4g's bug 2, confirmed here directly against the CPU core with no
+    // firmware/disk.img involved at all.
+    #[test]
+    fn phx_plx_round_trip_preserves_x_across_clobber() {
+        let mut mem = Mem::new();
+        mem.load(0x0800, &[
+            0xDA,       // PHX
+            0xA2, 0x99, // LDX #$99  (clobber X, simulating a callee)
+            0xFA,       // PLX
+        ]);
+        let mut cpu = new_cpu_at(0x0800);
+        cpu.x = 0x27;
+        let sp_before = cpu.sp;
+        run(&mut cpu, &mut mem, 3);
+        assert_eq!(cpu.x, 0x27, "PLX must restore the X pushed by PHX, not leave X clobbered");
+        assert_eq!(cpu.sp, sp_before, "stack pointer must be balanced after PHX ... PLX");
+    }
+
+    #[test]
+    fn phy_ply_round_trip_preserves_y_across_clobber() {
+        let mut mem = Mem::new();
+        mem.load(0x0800, &[
+            0x5A,       // PHY
+            0xA0, 0x42, // LDY #$42 (clobber Y)
+            0x7A,       // PLY
+        ]);
+        let mut cpu = new_cpu_at(0x0800);
+        cpu.y = 0x11;
+        run(&mut cpu, &mut mem, 3);
+        assert_eq!(cpu.y, 0x11, "PLY must restore the Y pushed by PHY");
+    }
+
+    #[test]
+    fn plx_ply_set_zero_and_negative_flags() {
+        let mut mem = Mem::new();
+        mem.load(0x0800, &[0xDA, 0xFA]); // PHX / PLX
+        let mut cpu = new_cpu_at(0x0800);
+        cpu.x = 0x00;
+        run(&mut cpu, &mut mem, 2);
+        assert!(cpu.p.get(flags::Z), "PLX of 0 must set Z");
+        assert!(!cpu.p.get(flags::N));
+
+        let mut mem2 = Mem::new();
+        mem2.load(0x0800, &[0xDA, 0xFA]);
+        let mut cpu2 = new_cpu_at(0x0800);
+        cpu2.x = 0x80;
+        run(&mut cpu2, &mut mem2, 2);
+        assert!(cpu2.p.get(flags::N), "PLX of $80 must set N");
+    }
+
+    #[test]
+    fn stz_writes_zero_regardless_of_prior_memory_all_modes() {
+        let mut mem = Mem::new();
+        mem.0[0x0010] = 0xFF;
+        mem.0[0x0020] = 0xFF;
+        mem.0[0x3000] = 0xFF;
+        mem.0[0x3010] = 0xFF;
+        mem.load(0x0800, &[
+            0x64, 0x10,       // STZ $10
+            0xA2, 0x05,       // LDX #5
+            0x74, 0x1B,       // STZ $1B,X -> $20
+            0x9C, 0x00, 0x30, // STZ $3000
+            0x9E, 0x0B, 0x30, // STZ $3000,X -> $3010
+        ]);
+        let mut cpu = new_cpu_at(0x0800);
+        run(&mut cpu, &mut mem, 5);
+        assert_eq!(mem.0[0x0010], 0, "STZ zp");
+        assert_eq!(mem.0[0x0020], 0, "STZ zp,X");
+        assert_eq!(mem.0[0x3000], 0, "STZ abs");
+        assert_eq!(mem.0[0x3010], 0, "STZ abs,X");
+    }
+
+    #[test]
+    fn bra_always_branches_forward() {
+        let mut mem = Mem::new();
+        mem.load(0x0800, &[
+            0x80, 0x02, // BRA $0804
+            0xA2, 0xDE, // LDX #$DE (must be skipped -- not a real instruction path)
+            0xA2, 0x55, // LDX #$55
+        ]);
+        let mut cpu = new_cpu_at(0x0800);
+        run(&mut cpu, &mut mem, 2);
+        assert_eq!(cpu.x, 0x55, "BRA must unconditionally skip the poison LDX");
+    }
+
+    #[test]
+    fn bra_branches_backward() {
+        let mut mem = Mem::new();
+        mem.load(0x0800, &[
+            0xA2, 0x00, // LDX #0
+            0xE8,       // @loop: INX
+            0x80, 0xFD, // BRA @loop (back 3: to the INX at $0802)
+        ]);
+        let mut cpu = new_cpu_at(0x0800);
+        run(&mut cpu, &mut mem, 1); // LDX #0
+        for _ in 0..5 {
+            run(&mut cpu, &mut mem, 2); // INX; BRA
+        }
+        assert_eq!(cpu.x, 5);
+    }
+
+    #[test]
+    fn inc_a_dec_a_wrap_and_set_flags() {
+        let mut mem = Mem::new();
+        mem.load(0x0800, &[0x1A]); // INC A
+        let mut cpu = new_cpu_at(0x0800);
+        cpu.a = 0xFF;
+        run(&mut cpu, &mut mem, 1);
+        assert_eq!(cpu.a, 0x00, "INC A must wrap $FF -> $00");
+        assert!(cpu.p.get(flags::Z));
+
+        let mut mem2 = Mem::new();
+        mem2.load(0x0800, &[0x3A]); // DEC A
+        let mut cpu2 = new_cpu_at(0x0800);
+        cpu2.a = 0x00;
+        run(&mut cpu2, &mut mem2, 1);
+        assert_eq!(cpu2.a, 0xFF, "DEC A must wrap $00 -> $FF");
+        assert!(cpu2.p.get(flags::N));
+    }
+
+    #[test]
+    fn zp_indirect_no_index_addressing_reads_and_writes_the_pointed_at_byte() {
+        // (zp) -- reads the 16-bit pointer at zp/zp+1 with no X or Y offset,
+        // distinct from the pre-existing (zp,X) and (zp),Y modes. Used
+        // genuinely by DOS65_OS/software/speedscript (io.asm, spsc.asm).
+        let mut mem = Mem::new();
+        mem.0[0x0050] = 0x00; // pointer low
+        mem.0[0x0051] = 0x40; // pointer high -> $4000
+        mem.0[0x4000] = 0x77;
+        mem.load(0x0800, &[0xB2, 0x50]); // LDA ($50)
+        let mut cpu = new_cpu_at(0x0800);
+        run(&mut cpu, &mut mem, 1);
+        assert_eq!(cpu.a, 0x77, "LDA (zp) must read through the zp pointer with no index");
+
+        mem.load(0x0802, &[0x92, 0x50]); // STA ($50)
+        cpu.a = 0x99;
+        run(&mut cpu, &mut mem, 1);
+        assert_eq!(mem.0[0x4000], 0x99, "STA (zp) must write through the zp pointer with no index");
     }
 }
