@@ -16,8 +16,10 @@
 //! Glyphs are authored as 7 rows x 5 columns of ASCII art (`#`=lit,
 //! `.`=blank, read left to right) and parsed into 8 scanline bytes with
 //! bit0 = leftmost pixel -- the video card's documented display order
-//! (`wyrmhold/tiles.asm:11-13`). Row 7 (of 8) is always blank descender
-//! room; unused bits 5-7 of every row are always blank.
+//! (`wyrmhold/tiles.asm:11-13`). Text mode shows a 7-pixel-wide cell
+//! (bits 0-6, Video_PROGRAMMERS_REFERENCE.md section 10), so the 5 columns
+//! sit in bits 1-5, centered as in an Apple II character ROM. Row 7 (of 8)
+//! is always blank descender room.
 
 fn parse_glyph(rows: [&str; 7]) -> [u8; 8] {
     let mut out = [0u8; 8];
@@ -25,7 +27,7 @@ fn parse_glyph(rows: [&str; 7]) -> [u8; 8] {
         let mut b = 0u8;
         for (c, ch) in row.bytes().enumerate().take(5) {
             if ch == b'#' {
-                b |= 1 << c;
+                b |= 1 << (c + 1);
             }
         }
         out[r] = b;

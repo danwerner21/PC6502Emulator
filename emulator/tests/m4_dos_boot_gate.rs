@@ -18,20 +18,8 @@ use emulator::emulator::Machine;
 use emulator::rom::Rom;
 
 fn rom_hex_path() -> String {
-    std::env::var("PC6502_ROM_HEX").unwrap_or_else(|_| {
-        let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        manifest
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("PC6502_firmware_source/rom.hex")
-            .to_str()
-            .unwrap()
-            .to_string()
-    })
+    std::env::var("PC6502_ROM_HEX")
+        .unwrap_or_else(|_| format!("{}/disk_image/rom.hex", env!("CARGO_MANIFEST_DIR")))
 }
 
 fn disk_image_path() -> String {

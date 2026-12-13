@@ -8,6 +8,7 @@ fn main() {
     cfg.rom_bank = RomBank::Video;
     cfg.rom_hex = Some(rom_path);
     cfg.disk_image = Some(disk_path);
+    cfg.disk_write_back = false; // diagnostic run: never modify the image
 
     let mut machine = Machine::new(cfg);
     { let b = &mut machine.bus; machine.cpu.reset(|a| b.read(a)); }

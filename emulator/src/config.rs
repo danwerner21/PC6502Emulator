@@ -10,7 +10,7 @@ pub enum CpuSubtype {
 
 impl Default for CpuSubtype {
     fn default() -> Self {
-        CpuSubtype::Nmos6502
+        CpuSubtype::Cmos65c02
     }
 }
 
@@ -90,12 +90,16 @@ impl Default for RtcPolicy {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
-    /// OQ-R0.1 — CPU part: nmos_6502 or cmos_65c02.
+    /// OQ-R0.1 — CPU part. Informational: the CPU core always implements the
+    /// 65C02 (the BIOS uses 65C02-only opcodes such as STZ, BRA, PHX).
     #[serde(default)]
     pub cpu_subtype: CpuSubtype,
 
-    /// OQ-R0.2 — CPU oscillator frequency in Hz. Not used for timing accuracy,
-    /// exposed for future use.
+    /// OQ-R0.2 — CPU clock in Hz. The interactive run loop paces emulation
+    /// to this rate so delay loops, game speed and the video card's 60 Hz
+    /// frame timing match the real machine. 0 = run as fast as possible.
+    /// The sound card's PSG runs from the same 2 MHz clock on the real
+    /// board, so this also sets every pitch and envelope time.
     #[serde(default = "default_cpu_hz")]
     pub cpu_hz: u64,
 
@@ -141,6 +145,41 @@ pub struct Config {
     #[serde(default)]
     pub disk_image: Option<String>,
 
+    /// Write sectors the guest writes back to `disk_image` as they happen,
+    /// as a real CF card keeps them. false = changes live only in memory and
+    /// are lost on exit.
+    #[serde(default = "default_true")]
+    pub disk_write_back: bool,
+
+    /// Whether CPU writes to on-board RAM also appear on the ISA bus as
+    /// memory writes. The video card's Pico snoops every ISA memory write
+    /// outside its window into its write-only `$8000-$9FFF` area
+    /// (Video_PROGRAMMERS_REFERENCE.md section 2.1); writes to unbacked
+    /// physical pages (`$80`-`$F7`) always do. Unconfirmed for the PC6502's
+    /// on-board RAM, so off by default.
+    #[serde(default)]
+    pub isa_ram_writes_visible: bool,
+
+    /// ISA I/O port of the sound card's 8255 (its SW2 setting; the low 4
+    /// bits are ignored). The CPU sees ISA I/O port N at `$E000 + N`.
+    /// DBASIC and wyrmhold use `$230`.
+    #[serde(default = "default_sound_io_base")]
+    pub sound_io_base: u16,
+
+    /// File that receives bytes printed through the Multi-I/O parallel
+    /// port (appended). Unset = no printer attached. Env: `PC6502_PRINTER`.
+    #[serde(default)]
+    pub printer_output: Option<String>,
+
+    /// S-record boot image (e.g. `pcdos65.s19`: loader, DOS/65 and the
+    /// banked driver) put into the disk's boot region, LBA 0-59, at
+    /// startup -- what loading it and running the ROM's WBOOT does on the
+    /// real machine. Only the in-memory copy changes; the disk image file
+    /// is never modified. Unset = boot what is on the disk image.
+    /// Env: `PC6502_BOOT_IMAGE`.
+    #[serde(default)]
+    pub boot_image: Option<String>,
+
     /// Path to rom.hex Intel HEX file.
     #[serde(default)]
     pub rom_hex: Option<String>,
@@ -171,8 +210,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            cpu_subtype: CpuSubtype::Nmos6502,
-            cpu_hz: 1_000_000,
+            cpu_subtype: CpuSubtype::Cmos65c02,
+            cpu_hz: default_cpu_hz(),
             mmu_power_on_fill: MmuPowerOnFill::Random,
             mmu_task0_alias_defect: false,
             rom_bank: RomBank::Base,
@@ -182,6 +221,11 @@ impl Default for Config {
             acia_variant: AciaVariant::R6551,
             acia_cts_default: true,
             disk_image: None,
+            disk_write_back: true,
+            isa_ram_writes_visible: false,
+            printer_output: None,
+            sound_io_base: default_sound_io_base(),
+            boot_image: None,
             rom_hex: None,
             rtc_policy: RtcPolicy::Host,
             rtc_epoch: default_rtc_epoch(),
@@ -191,8 +235,13 @@ impl Default for Config {
     }
 }
 
+/// The real board's CPU (and sound PSG) clock: 2 MHz.
 fn default_cpu_hz() -> u64 {
-    1_000_000
+    2_000_000
+}
+
+fn default_sound_io_base() -> u16 {
+    0x230
 }
 
 fn default_true() -> bool {
@@ -223,8 +272,14 @@ impl Config {
         if let Ok(v) = std::env::var("PC6502_DISK_IMG") {
             cfg.disk_image = Some(v);
         }
+        if let Ok(v) = std::env::var("PC6502_BOOT_IMAGE") {
+            cfg.boot_image = Some(v);
+        }
         if let Ok(v) = std::env::var("PC6502_VIDEO_ADDR") {
             cfg.video_addr = v;
+        }
+        if let Ok(v) = std::env::var("PC6502_PRINTER") {
+            cfg.printer_output = Some(v);
         }
 
         cfg

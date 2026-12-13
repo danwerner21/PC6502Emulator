@@ -99,17 +99,8 @@ use emulator::video::TEXT_BANK;
 use emulator::video_server::decode_frame;
 
 fn rom_hex_path() -> String {
-    std::env::var("PC6502_ROM_HEX").unwrap_or_else(|_| {
-        let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        manifest
-            .ancestors()
-            .map(|dir| dir.join("PC6502_firmware_source/rom.hex"))
-            .find(|candidate| candidate.exists())
-            .unwrap_or_else(|| manifest.join("PC6502_firmware_source/rom.hex"))
-            .to_str()
-            .unwrap()
-            .to_string()
-    })
+    std::env::var("PC6502_ROM_HEX")
+        .unwrap_or_else(|_| format!("{}/disk_image/rom.hex", env!("CARGO_MANIFEST_DIR")))
 }
 
 fn disk_image_path() -> String {

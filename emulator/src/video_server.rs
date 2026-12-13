@@ -1,133 +1,143 @@
-//! Human-facing video output and keyboard input: decode `VideoCard` state
-//! into pixels and serve them over plain HTTP (`/frame`, a BMP snapshot)
-//! and WebSocket (`/ws`) to a browser `<canvas>`; the same `/ws` connection
-//! carries real keystrokes back from the browser as raw PS/2 (Scan Code
-//! Set 2) scancode bytes (pe-ke69).
+//! The browser session: shows the video card's picture, plays the sound
+//! card's audio, and sends the user's keyboard and mouse to the Multi-I/O
+//! card's PS/2 ports and game controllers to the sound card's joystick ports.
 //!
-//! Per `specifications/memory-mapped-video-investigation.md` §6-7 (M8):
-//! this is a local web server, not a native window, because this project's
-//! actual runtime is a headless-by-default sandbox with no display server.
-//! Only text mode + character-generator glyphs are decoded (investigation
-//! doc §4.5: DOS/65, Speedscript, and wyrmhold are all text-mode-only;
-//! LORES/HIRES/QUAD/MONO bitmap decode is DBASIC-only and out of scope for
-//! the Wyrmhold-scoped bead this module was built for, pe-t6fr).
+//! Served over plain HTTP on one port:
+//!   * `/`      -- the viewer page (canvas + input capture)
+//!   * `/frame` -- a 640x480 BMP snapshot of the VGA output
+//!   * `/ws`    -- WebSocket. Server -> browser: binary messages whose first
+//!                 byte is the type -- 1 = video frame, sent whenever the
+//!                 picture changes (at most every `VIDEO_INTERVAL`); 2 =
+//!                 audio, about every 20 ms.
+//!                 Browser -> server: binary messages are raw PS/2 set-2
+//!                 scancode bytes; text messages `M <dx> <dy> <buttons>`
+//!                 are mouse motion (screen sense, +dy down) and buttons,
+//!                 `J <port> <pressed>` the buttons held on joystick 0/1.
 //!
-//! Concurrency model: the CPU thread owns the real `Bus`/`VideoCard` and
-//! periodically clones a snapshot into `SharedVideo` (a mutex is cheap here
-//! -- the clone is ~32 KiB and happens a handful of times a second, not per
-//! bus access). Each HTTP/WS connection runs on its own thread and only
-//! ever locks long enough to clone the latest snapshot back out. Keyboard
-//! input flows the other direction through an `mpsc` channel (mirroring
-//! `emulator::spawn_stdin_reader`'s existing external-input-source pattern,
-//! not `SharedVideo`'s mutex-snapshot one, since this is a byte-stream
-//! hand-off, not a periodic state snapshot): each WS connection's reader
-//! thread gets a cloned `Sender<u8>` and forwards every scancode byte the
-//! browser sends; `Machine::run_with_video` holds the one `Receiver<u8>`
-//! and drains it into the Multi-I/O keyboard controller every CPU tick.
+//! Frame message (binary, little-endian):
+//!   `u8 1, u16 width (640), u16 height (192), u8 flags (bit 0 = scanline
+//!   emulation), 16 x RGB palette (48 bytes), width*height pixel bytes`
+//! where each pixel is a palette index 0-15, or 16 for the black border.
+//! The browser expands it exactly as the card's VGA output does: 48 black
+//! lines above and below, each source line drawn twice
+//! (`video::Frame::to_rgb` is the reference implementation).
 //!
-//! A WebSocket connection is bidirectional here, so the single
-//! `tungstenite::WebSocket` used by the M8-era push-only implementation no
-//! longer fits: reading incoming scancode messages on the same thread that
-//! also does a timed frame-write loop would need a read timeout, and this
-//! project already hit a confirmed tungstenite 0.29 bug where the first
-//! time a read timeout fires mid-frame, `WebSocket::read()` never surfaces
-//! a client message again for the rest of that connection's life (severe
-//! enough to look like "keyboard input doesn't work" across several past
-//! sessions). The fix -- proven out before, reapplied here since that
-//! history no longer exists in this repo after the 2026-07-19 rollback --
-//! is to `try_clone()` the accepted `TcpStream` and wrap each half in its
-//! own `WebSocket`: a dedicated thread does a plain *blocking* `read()`
-//! loop on one clone (the proven-safe mode, no timeout at all), while the
-//! original per-connection thread keeps its unmodified timed frame-send
-//! loop on the other clone. `Message::write`'s internal write never needs
-//! to read, so the two clones never fight over incoming bytes.
+//! Audio message: `u8 2, u32 sample rate, interleaved stereo i16 samples`
+//! (left, right). The browser schedules each chunk right after the last.
+//!
+//! Concurrency: the CPU thread owns the real `VideoCard` and, at emulated
+//! frame boundaries, copies it into `SharedVideo` when it changed. Each
+//! connection renders from its own copy. Input flows back over an `mpsc`
+//! channel that `Machine::run_with_video` drains.
+//!
+//! Each WebSocket gets two `tungstenite::WebSocket` wrappers over
+//! `try_clone()`d halves of the same TCP stream: a dedicated thread does a
+//! plain blocking `read()` loop on one (a read timeout on a shared socket
+//! desyncs tungstenite's frame parser the first time it fires mid-frame,
+//! which once looked exactly like "keyboard input doesn't work"), while
+//! the connection thread pushes frames on the other.
 
-use crate::video::{VideoCard, TEXT_BANK, TEXT_CHAR_BASE, TEXT_COLOR_BASE};
+use crate::sound::SAMPLE_RATE;
+use crate::video::{Frame, VideoCard, SRC_H, SRC_W};
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tungstenite::handshake::derive_accept_key;
 use tungstenite::protocol::Role;
 use tungstenite::{Message, WebSocket};
 
-/// Shared, cheap-to-clone snapshot of video card state. The CPU thread
+/// Shared snapshot of video card state. The CPU thread
 /// (`emulator::run_with_video`) writes it; server threads only read it.
 pub type SharedVideo = Arc<Mutex<VideoCard>>;
 
-pub const COLS: usize = 80;
-pub const ROWS: usize = 24;
-const GLYPH_W: usize = 8;
-const GLYPH_H: usize = 8;
-pub const FRAME_W: usize = COLS * GLYPH_W; // 640
-pub const FRAME_H: usize = ROWS * GLYPH_H; // 192
-
-/// How often each WebSocket connection pushes a fresh frame.
-const PUSH_INTERVAL: Duration = Duration::from_millis(100); // 10 fps
-
-/// 4-bit color nibble -> RGB. `bios_video.asm`/`wyrmhold/defines.asm` name
-/// 16 colors (`CO_BLACK`.."CO_BRWHITE`) but no reviewed source gives RGB
-/// values for them -- this is a reasonable, internally-consistent choice
-/// (a standard-EGA-shaped ramp keyed to each name), not a confirmed
-/// hardware palette.
-fn palette(nibble: u8) -> [u8; 3] {
-    const TABLE: [[u8; 3]; 16] = [
-        [0x00, 0x00, 0x00], // 0 BLACK
-        [0x00, 0x00, 0xAA], // 1 BLUE
-        [0x00, 0xAA, 0x00], // 2 GREEN
-        [0x00, 0xAA, 0xAA], // 3 TURQ
-        [0xAA, 0x00, 0x00], // 4 RED
-        [0xAA, 0x00, 0xAA], // 5 VIOLET
-        [0xAA, 0x55, 0x00], // 6 BROWN
-        [0x55, 0xAA, 0xAA], // 7 CYAN
-        [0x55, 0x55, 0x55], // 8 GREY
-        [0x55, 0x55, 0xFF], // 9 BRBLUE
-        [0x55, 0xFF, 0x55], // A BRGREEN
-        [0x55, 0xFF, 0xFF], // B BRTURQ
-        [0xFF, 0x55, 0x55], // C BRRED
-        [0xFF, 0x55, 0xFF], // D BRPURPLE
-        [0xFF, 0xFF, 0x55], // E BRYELLOW
-        [0xFF, 0xFF, 0xFF], // F BRWHITE
-    ];
-    TABLE[(nibble & 0x0F) as usize]
+/// Input from the browser session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostInput {
+    /// One raw PS/2 set-2 byte (make/break/E0 sequences already encoded).
+    Key(u8),
+    /// Relative mouse motion (screen sense: +dy is down) and buttons
+    /// (bit 0 left, bit 1 right, bit 2 middle).
+    Mouse { dx: i32, dy: i32, buttons: u8 },
+    /// Buttons held on sound-card joystick `port` (0 or 1): bit 0 up,
+    /// 1 down, 2 left, 3 right, 4 fire A, 5 fire B; 1 = pressed.
+    Joystick { port: u8, pressed: u8 },
 }
 
-/// Decode the current text+color+chargen state into an RGB24 pixel buffer,
-/// row-major, top-to-bottom / left-to-right, `FRAME_W`x`FRAME_H`.
-///
-/// Cell layout matches `bios_video.asm` CLEARSCREEN / `wyrmhold/video.asm`
-/// rowbase: bank `TEXT_BANK` ($F9), offset `TEXT_CHAR_BASE + row*80+col` is
-/// the character, `TEXT_COLOR_BASE + row*80+col` is `(bg<<4)|fg`
-/// (`wyrmhold/defines.asm:78`). Glyph bit0 is the leftmost displayed pixel
-/// (`wyrmhold/tiles.asm:11-13`).
-pub fn decode_frame(video: &VideoCard) -> Vec<u8> {
-    let mut pixels = vec![0u8; FRAME_W * FRAME_H * 3];
-    for row in 0..ROWS {
-        for col in 0..COLS {
-            let cell = (row * COLS + col) as u16;
-            let ch = video.bank_byte(TEXT_BANK, TEXT_CHAR_BASE + cell);
-            let color = video.bank_byte(TEXT_BANK, TEXT_COLOR_BASE + cell);
-            let fg = palette(color & 0x0F);
-            let bg = palette((color >> 4) & 0x0F);
-            for gy in 0..GLYPH_H {
-                let scan = video.glyph_row(ch, gy);
-                let py = row * GLYPH_H + gy;
-                for gx in 0..GLYPH_W {
-                    let lit = (scan >> gx) & 1 != 0;
-                    let rgb = if lit { fg } else { bg };
-                    let px = col * GLYPH_W + gx;
-                    let idx = (py * FRAME_W + px) * 3;
-                    pixels[idx] = rgb[0];
-                    pixels[idx + 1] = rgb[1];
-                    pixels[idx + 2] = rgb[2];
-                }
-            }
+/// Size of the `/frame` snapshot: the card's full VGA output.
+pub const FRAME_W: usize = Frame::VGA_W;
+pub const FRAME_H: usize = Frame::VGA_H;
+
+/// Fastest a connection is sent new frames (~30 fps).
+const VIDEO_INTERVAL: Duration = Duration::from_millis(33);
+
+/// How often a connection's push loop looks for new audio and frames.
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+/// First byte of each server -> browser binary message.
+pub const MSG_VIDEO: u8 = 1;
+pub const MSG_AUDIO: u8 = 2;
+
+/// Bytes before the pixel data in a WS frame message.
+pub const WS_HEADER_LEN: usize = 1 + 5 + 48;
+
+/// Audio chunks kept for connections to pick up (about 1 s).
+const AUDIO_KEEP: usize = 50;
+
+/// Recent audio from the sound card, as ready-to-send WS messages. The CPU
+/// thread pushes; each connection sends every chunk it has not sent yet,
+/// starting from the newest one when it connects.
+#[derive(Default)]
+pub struct AudioQueue {
+    next_seq: u64,
+    chunks: VecDeque<Arc<Vec<u8>>>,
+}
+
+pub type SharedAudio = Arc<Mutex<AudioQueue>>;
+
+impl AudioQueue {
+    /// Queue interleaved stereo samples at `SAMPLE_RATE`.
+    pub fn push(&mut self, samples: &[i16]) {
+        self.chunks.push_back(Arc::new(encode_ws_audio(samples)));
+        self.next_seq += 1;
+        while self.chunks.len() > AUDIO_KEEP {
+            self.chunks.pop_front();
         }
     }
-    pixels
+
+    /// Sequence number the next pushed chunk will get.
+    pub fn next_seq(&self) -> u64 {
+        self.next_seq
+    }
+
+    /// Chunks numbered `seq` and later that are still kept.
+    pub fn since(&self, seq: u64) -> Vec<Arc<Vec<u8>>> {
+        let first = self.next_seq - self.chunks.len() as u64;
+        let skip = seq.saturating_sub(first) as usize;
+        self.chunks.iter().skip(skip).cloned().collect()
+    }
+}
+
+/// Binary WS audio message (format in the module doc).
+pub fn encode_ws_audio(samples: &[i16]) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(5 + samples.len() * 2);
+    msg.push(MSG_AUDIO);
+    msg.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
+    for s in samples {
+        msg.extend_from_slice(&s.to_le_bytes());
+    }
+    msg
+}
+
+/// Decode the card's current picture to RGB24, `FRAME_W` x `FRAME_H`,
+/// row-major, top to bottom.
+pub fn decode_frame(video: &VideoCard) -> Vec<u8> {
+    video.render().to_rgb()
 }
 
 /// Encode an RGB24 buffer as an uncompressed 24bpp Windows BMP.
@@ -173,106 +183,250 @@ pub fn encode_bmp(width: usize, height: usize, rgb: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Binary WS frame message: `width:u16 LE, height:u16 LE, RGB24 bytes`.
-fn encode_ws_frame(video: &VideoCard) -> Vec<u8> {
-    let rgb = decode_frame(video);
-    let mut msg = Vec::with_capacity(4 + rgb.len());
-    msg.extend_from_slice(&(FRAME_W as u16).to_le_bytes());
-    msg.extend_from_slice(&(FRAME_H as u16).to_le_bytes());
-    msg.extend_from_slice(&rgb);
+/// Binary WS frame message (format in the module doc).
+pub fn encode_ws_frame(frame: &Frame) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(WS_HEADER_LEN + frame.pixels.len());
+    msg.push(MSG_VIDEO);
+    msg.extend_from_slice(&(SRC_W as u16).to_le_bytes());
+    msg.extend_from_slice(&(SRC_H as u16).to_le_bytes());
+    msg.push(frame.scanlines as u8);
+    for rgb in frame.palette.iter() {
+        msg.extend_from_slice(rgb);
+    }
+    msg.extend_from_slice(&frame.pixels);
     msg
 }
 
-const VIEWER_HTML: &str = r#"<!doctype html>
+/// Parse a text input message: `M <dx> <dy> <buttons>` (mouse) or
+/// `J <port> <pressed>` (joystick).
+fn parse_text_input(s: &str) -> Option<HostInput> {
+    let mut it = s.split_whitespace();
+    let ev = match it.next()? {
+        "M" => {
+            let dx = it.next()?.parse().ok()?;
+            let dy = it.next()?.parse().ok()?;
+            let buttons = it.next()?.parse().ok()?;
+            HostInput::Mouse { dx, dy, buttons }
+        }
+        "J" => {
+            let port: u8 = it.next()?.parse().ok()?;
+            let pressed: u8 = it.next()?.parse().ok()?;
+            if port > 1 {
+                return None;
+            }
+            HostInput::Joystick { port, pressed: pressed & 0x3F }
+        }
+        _ => return None,
+    };
+    if it.next().is_some() {
+        return None;
+    }
+    Some(ev)
+}
+
+const VIEWER_HTML: &str = r##"<!doctype html>
 <html>
 <head>
 <meta charset="utf-8">
-<title>PC6502 Video</title>
+<title>PC6502</title>
 <style>
-  body { background: #111; color: #ccc; font-family: monospace; text-align: center; }
-  canvas { image-rendering: pixelated; border: 1px solid #444; margin-top: 1em; }
+  html, body { margin: 0; background: #111; color: #aaa; font-family: monospace; }
+  .wrap { display: flex; flex-direction: column; align-items: center; padding: 10px; }
+  canvas { image-rendering: pixelated; width: min(96vw, calc((100vh - 70px) * 4 / 3)); aspect-ratio: 4 / 3;
+           background: #000; outline: 1px solid #333; cursor: crosshair; }
+  .bar { margin-top: 8px; font-size: 13px; }
 </style>
 </head>
 <body>
-<h3>PC6502 memory-mapped video card</h3>
-<canvas id="c" width="640" height="192" style="width:1280px;height:384px;"></canvas>
-<p id="status">connecting...</p>
-<p style="font-size:0.85em;color:#888;">Click the page, then type -- keystrokes go to the running program's PS/2 keyboard.</p>
+<div class="wrap">
+<canvas id="c" width="640" height="480"></canvas>
+<div class="bar"><span id="status">connecting...</span> &middot; keys go to the PS/2 keyboard while this page has focus &middot; click to turn sound on &middot; double-click the screen to capture the mouse (Esc releases it)</div>
+</div>
 <script>
   const canvas = document.getElementById('c');
   const ctx = canvas.getContext('2d');
-  const status = document.getElementById('status');
+  const img = ctx.createImageData(640, 480);
+  for (let i = 3; i < img.data.length; i += 4) img.data[i] = 255;
+  const statusEl = document.getElementById('status');
   let ws = null;
 
-  // Physical-key (KeyboardEvent.code, layout-independent) -> raw PS/2 Scan
-  // Code Set 2 make-code bytes. Verified against bios_multi.asm's own
-  // KBD_MAPSTD/KBD_MAPSHIFT/KBD_MAPEXT tables byte-for-byte (not assumed
-  // from a textbook reference) -- it happens to match standard Set 2
-  // exactly, but that was confirmed, not presumed. Shift state is NOT
-  // computed here: ShiftLeft/ShiftRight are sent as their own make/break
-  // events like any other key, and firmware's own KBD_DEC6 tracks the
-  // modifier and chooses KBD_MAPSTD vs KBD_MAPSHIFT -- exactly what real
-  // hardware does, and the only way this stays a hardware-accurate
-  // controller model rather than a client-side shortcut.
-  const SCANCODE = {
+  // KeyboardEvent.code (physical key) -> PS/2 scan code set 2 make code.
+  // Shift state is not computed here: Shift keys are sent as their own
+  // make/break codes and the BIOS keyboard decoder tracks them, exactly as
+  // with a real keyboard.
+  const SC = {
+    Escape:[0x76], F1:[0x05], F2:[0x06], F3:[0x04], F4:[0x0C], F5:[0x03], F6:[0x0B], F7:[0x83],
+    F8:[0x0A], F9:[0x01], F10:[0x09], F11:[0x78], F12:[0x07], ScrollLock:[0x7E],
     Backquote:[0x0E], Digit1:[0x16], Digit2:[0x1E], Digit3:[0x26], Digit4:[0x25], Digit5:[0x2E],
-    Digit6:[0x36], Digit7:[0x3D], Digit8:[0x3E], Digit9:[0x46], Digit0:[0x45], Minus:[0x4E], Equal:[0x55],
-    Backspace:[0x66], Tab:[0x0D], KeyQ:[0x15], KeyW:[0x1D], KeyE:[0x24], KeyR:[0x2D], KeyT:[0x2C], KeyY:[0x35],
+    Digit6:[0x36], Digit7:[0x3D], Digit8:[0x3E], Digit9:[0x46], Digit0:[0x45], Minus:[0x4E],
+    Equal:[0x55], Backspace:[0x66],
+    Tab:[0x0D], KeyQ:[0x15], KeyW:[0x1D], KeyE:[0x24], KeyR:[0x2D], KeyT:[0x2C], KeyY:[0x35],
     KeyU:[0x3C], KeyI:[0x43], KeyO:[0x44], KeyP:[0x4D], BracketLeft:[0x54], BracketRight:[0x5B],
-    Backslash:[0x5D], CapsLock:[0x58], KeyA:[0x1C], KeyS:[0x1B], KeyD:[0x23], KeyF:[0x2B], KeyG:[0x34],
-    KeyH:[0x33], KeyJ:[0x3B], KeyK:[0x42], KeyL:[0x4B], Semicolon:[0x4C], Quote:[0x52], Enter:[0x5A],
-    ShiftLeft:[0x12], KeyZ:[0x1A], KeyX:[0x22], KeyC:[0x21], KeyV:[0x2A], KeyB:[0x32], KeyN:[0x31],
-    KeyM:[0x3A], Comma:[0x41], Period:[0x49], Slash:[0x4A], ShiftRight:[0x59], ControlLeft:[0x14],
-    AltLeft:[0x11], Space:[0x29], AltRight:[0xE0,0x11], ControlRight:[0xE0,0x14], Escape:[0x76],
-    ArrowUp:[0xE0,0x75], ArrowDown:[0xE0,0x72], ArrowLeft:[0xE0,0x6B], ArrowRight:[0xE0,0x74],
+    Backslash:[0x5D],
+    CapsLock:[0x58], KeyA:[0x1C], KeyS:[0x1B], KeyD:[0x23], KeyF:[0x2B], KeyG:[0x34], KeyH:[0x33],
+    KeyJ:[0x3B], KeyK:[0x42], KeyL:[0x4B], Semicolon:[0x4C], Quote:[0x52], Enter:[0x5A],
+    ShiftLeft:[0x12], IntlBackslash:[0x61], KeyZ:[0x1A], KeyX:[0x22], KeyC:[0x21], KeyV:[0x2A],
+    KeyB:[0x32], KeyN:[0x31], KeyM:[0x3A], Comma:[0x41], Period:[0x49], Slash:[0x4A],
+    ShiftRight:[0x59],
+    ControlLeft:[0x14], MetaLeft:[0xE0,0x1F], AltLeft:[0x11], Space:[0x29], AltRight:[0xE0,0x11],
+    MetaRight:[0xE0,0x27], ContextMenu:[0xE0,0x2F], ControlRight:[0xE0,0x14],
+    Insert:[0xE0,0x70], Home:[0xE0,0x6C], PageUp:[0xE0,0x7D], Delete:[0xE0,0x71],
+    End:[0xE0,0x69], PageDown:[0xE0,0x7A],
+    ArrowUp:[0xE0,0x75], ArrowLeft:[0xE0,0x6B], ArrowDown:[0xE0,0x72], ArrowRight:[0xE0,0x74],
+    NumLock:[0x77], NumpadDivide:[0xE0,0x4A], NumpadMultiply:[0x7C], NumpadSubtract:[0x7B],
+    NumpadAdd:[0x79], NumpadEnter:[0xE0,0x5A], NumpadDecimal:[0x71], Numpad0:[0x70],
+    Numpad1:[0x69], Numpad2:[0x72], Numpad3:[0x7A], Numpad4:[0x6B], Numpad5:[0x73],
+    Numpad6:[0x74], Numpad7:[0x6C], Numpad8:[0x75], Numpad9:[0x7D],
   };
-  function breakBytes(make) {
-    return (make.length === 2 && make[0] === 0xE0) ? [0xE0, 0xF0, make[1]] : [0xF0, make[0]];
-  }
-  function sendScancode(bytes) {
-    if (ws && ws.readyState === WebSocket.OPEN) ws.send(new Uint8Array(bytes));
-  }
+  const held = new Map();
+  function open() { return ws && ws.readyState === WebSocket.OPEN; }
+  function sendKeys(bytes) { if (open()) ws.send(new Uint8Array(bytes)); }
+  function breakOf(make) { return make[0] === 0xE0 ? [0xE0, 0xF0, make[1]] : [0xF0, make[0]]; }
   window.addEventListener('keydown', (ev) => {
-    const make = SCANCODE[ev.code];
+    const make = SC[ev.code];
     if (!make) return;
     ev.preventDefault();
-    sendScancode(make); // real keyboards resend the make code on repeat too
+    held.set(ev.code, make);
+    sendKeys(make); // auto-repeat resends the make code, like typematic
   });
   window.addEventListener('keyup', (ev) => {
-    const make = SCANCODE[ev.code];
+    const make = SC[ev.code];
     if (!make) return;
     ev.preventDefault();
-    sendScancode(breakBytes(make));
+    held.delete(ev.code);
+    sendKeys(breakOf(make));
+  });
+  // Losing focus while a key is down would leave it stuck down in the guest.
+  window.addEventListener('blur', () => {
+    for (const make of held.values()) sendKeys(breakOf(make));
+    held.clear();
   });
 
+  // Mouse: relative motion while the pointer is captured.
+  let mdx = 0, mdy = 0, mbtn = 0, mdirty = false;
+  function locked() { return document.pointerLockElement === canvas; }
+  canvas.addEventListener('dblclick', () => canvas.requestPointerLock());
+  document.addEventListener('mousemove', (ev) => {
+    if (!locked()) return;
+    mdx += ev.movementX; mdy += ev.movementY; mdirty = true;
+  });
+  function buttons(ev) { if (!locked()) return; mbtn = ev.buttons & 7; mdirty = true; }
+  document.addEventListener('mousedown', buttons);
+  document.addEventListener('mouseup', buttons);
+  document.addEventListener('pointerlockchange', () => {
+    if (!locked() && mbtn) { mbtn = 0; mdirty = true; }
+    showStatus();
+  });
+  setInterval(() => {
+    if (!mdirty || !open()) return;
+    ws.send('M ' + mdx + ' ' + mdy + ' ' + mbtn);
+    mdx = 0; mdy = 0; mdirty = false;
+  }, 20);
+
+  const R = new Uint8Array(17), G = new Uint8Array(17), B = new Uint8Array(17);
+  function draw(buf) {
+    const dv = new DataView(buf);
+    const w = dv.getUint16(1, true), h = dv.getUint16(3, true);
+    const scan = dv.getUint8(5) & 1;
+    const pal = new Uint8Array(buf, 6, 48);
+    for (let i = 0; i < 16; i++) { R[i] = pal[i * 3]; G[i] = pal[i * 3 + 1]; B[i] = pal[i * 3 + 2]; }
+    const px = new Uint8Array(buf, 54, w * h);
+    const d = img.data;
+    for (let sy = 0; sy < h; sy++) {
+      let o0 = (48 + sy * 2) * 640 * 4, o1 = o0 + 640 * 4, s = sy * w;
+      for (let x = 0; x < w; x++, s++, o0 += 4, o1 += 4) {
+        const i = px[s], r = R[i], g = G[i], b = B[i];
+        d[o0] = r; d[o0 + 1] = g; d[o0 + 2] = b;
+        if (scan) { d[o1] = 0; d[o1 + 1] = 0; d[o1 + 2] = 0; }
+        else { d[o1] = r; d[o1 + 1] = g; d[o1 + 2] = b; }
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+
+  // Sound: chunks of interleaved stereo i16, each scheduled right after
+  // the previous one. Browsers only start audio after a click or key.
+  let actx = null, playAt = 0;
+  function startAudio() {
+    if (!actx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      actx = new AC();
+      actx.onstatechange = showStatus;
+    }
+    if (actx.state !== 'running') actx.resume();
+  }
+  window.addEventListener('keydown', startAudio);
+  window.addEventListener('pointerdown', startAudio);
+  function play(buf) {
+    if (!actx || actx.state !== 'running') return;
+    const dv = new DataView(buf);
+    const rate = dv.getUint32(1, true);
+    const n = (buf.byteLength - 5) >> 2;
+    if (n <= 0) return;
+    const now = actx.currentTime;
+    if (playAt < now + 0.02) playAt = now + 0.08;  // underrun: rebuild a small lead
+    else if (playAt > now + 0.5) return;           // too far ahead: drop to catch up
+    const ab = actx.createBuffer(2, n, rate);
+    const L = ab.getChannelData(0), Rt = ab.getChannelData(1);
+    for (let i = 0, o = 5; i < n; i++, o += 4) {
+      L[i] = dv.getInt16(o, true) / 32768;
+      Rt[i] = dv.getInt16(o + 2, true) / 32768;
+    }
+    const src = actx.createBufferSource();
+    src.buffer = ab;
+    src.connect(actx.destination);
+    src.start(playAt);
+    playAt += n / rate;
+  }
+
+  // Game controllers -> the sound card's joystick ports (first two pads).
+  // Bits: 0 up, 1 down, 2 left, 3 right, 4 fire A, 5 fire B.
+  const joySent = [0, 0];
+  setInterval(() => {
+    let pads = [];
+    try { pads = navigator.getGamepads ? navigator.getGamepads() : []; } catch (e) { return; }
+    for (let p = 0; p < 2; p++) {
+      const g = pads[p];
+      let v = 0;
+      if (g) {
+        const ax = g.axes[0] || 0, ay = g.axes[1] || 0;
+        const b = (i) => g.buttons[i] && g.buttons[i].pressed;
+        if (ay < -0.5 || b(12)) v |= 1;
+        if (ay > 0.5 || b(13)) v |= 2;
+        if (ax < -0.5 || b(14)) v |= 4;
+        if (ax > 0.5 || b(15)) v |= 8;
+        if (b(0)) v |= 16;
+        if (b(1)) v |= 32;
+      }
+      if (v !== joySent[p] && open()) { ws.send('J ' + p + ' ' + v); joySent[p] = v; }
+    }
+  }, 20);
+
+  let connected = false;
+  function showStatus() {
+    statusEl.textContent = (connected ? 'connected' : 'disconnected, retrying...') +
+      (actx && actx.state === 'running' ? ' · sound on' : ' · sound off') +
+      (locked() ? ' · mouse captured' : '');
+  }
   function connect() {
     ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
     ws.binaryType = 'arraybuffer';
-    ws.onopen = () => { status.textContent = 'connected'; };
-    ws.onclose = () => { status.textContent = 'disconnected, retrying...'; setTimeout(connect, 1000); };
+    ws.onopen = () => { connected = true; showStatus(); };
+    ws.onclose = () => { connected = false; showStatus(); setTimeout(connect, 1000); };
     ws.onerror = () => { ws.close(); };
     ws.onmessage = (ev) => {
-      const buf = new Uint8Array(ev.data);
-      const w = buf[0] | (buf[1] << 8);
-      const h = buf[2] | (buf[3] << 8);
-      if (canvas.width !== w) canvas.width = w;
-      if (canvas.height !== h) canvas.height = h;
-      const img = ctx.createImageData(w, h);
-      let si = 4, di = 0;
-      for (let i = 0; i < w * h; i++) {
-        img.data[di++] = buf[si++];
-        img.data[di++] = buf[si++];
-        img.data[di++] = buf[si++];
-        img.data[di++] = 255;
-      }
-      ctx.putImageData(img, 0, 0);
+      if (!(ev.data instanceof ArrayBuffer) || ev.data.byteLength < 1) return;
+      const type = new Uint8Array(ev.data, 0, 1)[0];
+      if (type === 1) draw(ev.data);
+      else if (type === 2) play(ev.data);
     };
   }
   connect();
 </script>
 </body>
 </html>
-"#;
+"##;
 
 struct Request {
     path: String,
@@ -313,7 +467,7 @@ fn read_request(stream: &mut TcpStream) -> std::io::Result<Request> {
 
 fn write_http_response(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8]) {
     let header = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(header.as_bytes());
@@ -329,9 +483,8 @@ fn write_http_response(stream: &mut TcpStream, status: &str, content_type: &str,
 /// for exactly this "I already did the handshake" case.
 ///
 /// Returns two independent `WebSocket` wrappers over two `try_clone()`d
-/// handles of the same accepted connection -- one for the caller's
-/// timed-write frame loop, one for a dedicated blocking-read scancode loop.
-/// See the module doc for why a single shared `WebSocket` doesn't work here.
+/// handles of the same accepted connection -- one for the frame-push loop,
+/// one for the dedicated blocking-read input loop.
 fn upgrade_to_websocket(
     mut stream: TcpStream,
     req: &Request,
@@ -357,7 +510,18 @@ fn is_websocket_upgrade(req: &Request) -> bool {
     req.headers.get("upgrade").map(|v| v.eq_ignore_ascii_case("websocket")).unwrap_or(false)
 }
 
-fn handle_connection(mut stream: TcpStream, shared: &SharedVideo, kbd_tx: Sender<u8>) {
+/// A copy of the shared card if it changed since `last_gen`.
+fn changed_snapshot(shared: &SharedVideo, last_gen: &mut Option<u64>) -> Option<VideoCard> {
+    let video = shared.lock().unwrap();
+    let gen = video.generation();
+    if *last_gen == Some(gen) {
+        return None;
+    }
+    *last_gen = Some(gen);
+    Some(video.clone())
+}
+
+fn handle_connection(mut stream: TcpStream, shared: &SharedVideo, audio: &SharedAudio, input_tx: Sender<HostInput>) {
     let _ = stream.set_nodelay(true);
     let req = match read_request(&mut stream) {
         Ok(r) => r,
@@ -370,55 +534,74 @@ fn handle_connection(mut stream: TcpStream, shared: &SharedVideo, kbd_tx: Sender
             Err(_) => return,
         };
 
-        // Dedicated blocking-read thread: forwards every byte of each
-        // incoming binary message (raw PS/2 scancode bytes, already
-        // make/break/E0-encoded by the browser JS) to the CPU loop via
-        // `kbd_tx`. Deliberately a plain blocking `read()` with no timeout
-        // -- see the module doc: a short read timeout on a shared socket
-        // permanently desyncs tungstenite's frame parser the first time it
-        // fires mid-frame. Ends when the connection closes or `kbd_tx`'s
-        // receiver (the CPU loop) is gone.
-        thread::spawn(move || loop {
-            match read_ws.read() {
-                Ok(Message::Binary(bytes)) => {
-                    for b in bytes.iter().copied() {
-                        if kbd_tx.send(b).is_err() {
-                            return;
+        // Dedicated blocking-read thread (no timeout -- see the module
+        // doc): forwards keyboard bytes and mouse messages to the CPU loop.
+        // Ends when the connection closes or the CPU loop is gone, and
+        // tells the push loop below to stop.
+        let closed = Arc::new(AtomicBool::new(false));
+        let closed_by_reader = Arc::clone(&closed);
+        thread::spawn(move || {
+            'rx: loop {
+                match read_ws.read() {
+                    Ok(Message::Binary(bytes)) => {
+                        for b in bytes.iter().copied() {
+                            if input_tx.send(HostInput::Key(b)).is_err() {
+                                break 'rx;
+                            }
                         }
                     }
+                    Ok(Message::Text(text)) => {
+                        if let Some(ev) = parse_text_input(text.as_str()) {
+                            if input_tx.send(ev).is_err() {
+                                break 'rx;
+                            }
+                        }
+                    }
+                    Ok(Message::Close(_)) | Err(_) => break 'rx,
+                    Ok(_) => {} // ping/pong/raw frame
                 }
-                Ok(Message::Close(_)) | Err(_) => return,
-                Ok(_) => {} // text/ping/pong/frame -- ignore (pong auto-replies happen inside read())
             }
+            closed_by_reader.store(true, Ordering::Relaxed);
         });
 
-        // Unmodified timed frame-push loop, now on the write-only clone. A
-        // write error (client gone) ends the loop; the reader thread above
-        // notices independently once its own clone sees the same closed
-        // connection.
-        loop {
-            let frame = {
-                let video = shared.lock().unwrap();
-                encode_ws_frame(&video)
+        // Push new audio as it arrives, and a frame whenever the picture
+        // changed (at most every VIDEO_INTERVAL).
+        let mut last_gen = None;
+        let mut audio_seq = audio.lock().unwrap().next_seq();
+        let mut last_video: Option<Instant> = None;
+        'push: while !closed.load(Ordering::Relaxed) {
+            let chunks = {
+                let q = audio.lock().unwrap();
+                let chunks = q.since(audio_seq);
+                audio_seq = q.next_seq();
+                chunks
             };
-            if write_ws.write(Message::Binary(frame.into())).is_err() {
-                break;
+            for chunk in chunks {
+                if write_ws.write(Message::Binary(chunk.as_slice().to_vec().into())).is_err() {
+                    break 'push;
+                }
+            }
+            if last_video.map_or(true, |t| t.elapsed() >= VIDEO_INTERVAL) {
+                if let Some(card) = changed_snapshot(shared, &mut last_gen) {
+                    let msg = encode_ws_frame(&card.render());
+                    if write_ws.write(Message::Binary(msg.into())).is_err() {
+                        break;
+                    }
+                    last_video = Some(Instant::now());
+                }
             }
             if write_ws.flush().is_err() {
                 break;
             }
-            thread::sleep(PUSH_INTERVAL);
+            thread::sleep(POLL_INTERVAL);
         }
         return;
     }
 
     match req.path.as_str() {
         "/frame" => {
-            let rgb = {
-                let video = shared.lock().unwrap();
-                decode_frame(&video)
-            };
-            let bmp = encode_bmp(FRAME_W, FRAME_H, &rgb);
+            let card = shared.lock().unwrap().clone();
+            let bmp = encode_bmp(FRAME_W, FRAME_H, &decode_frame(&card));
             write_http_response(&mut stream, "200 OK", "image/bmp", &bmp);
         }
         "/" | "/index.html" => {
@@ -431,27 +614,37 @@ fn handle_connection(mut stream: TcpStream, shared: &SharedVideo, kbd_tx: Sender
 }
 
 /// Bind `addr` and spawn a background thread that accepts connections and
-/// serves `/`, `/frame`, and `/ws` from `shared`, relaying `/ws`-received
-/// scancode bytes to `kbd_tx`. Returns once bound (so a busy/invalid
-/// address fails synchronously); the accept loop itself runs on the
-/// returned thread.
-pub fn spawn(addr: &str, shared: SharedVideo, kbd_tx: Sender<u8>) -> std::io::Result<thread::JoinHandle<()>> {
+/// serves `/`, `/frame`, and `/ws` from `shared`, relaying browser input to
+/// `input_tx`. Returns once bound (so a busy/invalid address fails
+/// synchronously); the accept loop itself runs on the returned thread.
+pub fn spawn(
+    addr: &str,
+    shared: SharedVideo,
+    audio: SharedAudio,
+    input_tx: Sender<HostInput>,
+) -> std::io::Result<thread::JoinHandle<()>> {
     let listener = TcpListener::bind(addr)?;
-    Ok(spawn_listener(listener, shared, kbd_tx))
+    Ok(spawn_listener(listener, shared, audio, input_tx))
 }
 
 /// Like `spawn`, but takes an already-bound listener -- lets callers (gate
 /// tests) bind `127.0.0.1:0` themselves, read back the OS-assigned port via
 /// `TcpListener::local_addr()`, and avoid port collisions between parallel
 /// test runs.
-pub fn spawn_listener(listener: TcpListener, shared: SharedVideo, kbd_tx: Sender<u8>) -> thread::JoinHandle<()> {
+pub fn spawn_listener(
+    listener: TcpListener,
+    shared: SharedVideo,
+    audio: SharedAudio,
+    input_tx: Sender<HostInput>,
+) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         for conn in listener.incoming() {
             match conn {
                 Ok(stream) => {
                     let shared = Arc::clone(&shared);
-                    let kbd_tx = kbd_tx.clone();
-                    thread::spawn(move || handle_connection(stream, &shared, kbd_tx));
+                    let audio = Arc::clone(&audio);
+                    let input_tx = input_tx.clone();
+                    thread::spawn(move || handle_connection(stream, &shared, &audio, input_tx));
                 }
                 Err(_) => continue,
             }
@@ -459,3 +652,34 @@ pub fn spawn_listener(listener: TcpListener, shared: SharedVideo, kbd_tx: Sender
     })
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_input_messages_parse() {
+        assert_eq!(parse_text_input("M -3 4 1"), Some(HostInput::Mouse { dx: -3, dy: 4, buttons: 1 }));
+        assert_eq!(parse_text_input("M 1 2"), None);
+        assert_eq!(parse_text_input("X 1 2 3"), None);
+        assert_eq!(parse_text_input("J 1 17"), Some(HostInput::Joystick { port: 1, pressed: 17 }));
+        assert_eq!(parse_text_input("J 2 1"), None);
+    }
+
+    #[test]
+    fn audio_queue_hands_each_chunk_out_once_and_keeps_a_bounded_backlog() {
+        let mut q = AudioQueue::default();
+        let start = q.next_seq();
+        q.push(&[1, -1]);
+        q.push(&[2, -2]);
+        let got = q.since(start);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0][0], MSG_AUDIO);
+        assert_eq!(u32::from_le_bytes(got[0][1..5].try_into().unwrap()), SAMPLE_RATE);
+        assert_eq!(&got[1][5..], &[2, 0, 0xFE, 0xFF]);
+        assert!(q.since(q.next_seq()).is_empty());
+        for _ in 0..200 {
+            q.push(&[0, 0]);
+        }
+        assert_eq!(q.since(start).len(), AUDIO_KEEP, "a slow reader skips to what is kept");
+    }
+}

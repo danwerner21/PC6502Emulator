@@ -118,7 +118,7 @@ fn op_ldy(cpu: &mut Cpu, val: u8) {
 }
 
 #[inline]
-fn op_adc(cpu: &mut Cpu, val: u8) {
+fn adc_binary(cpu: &mut Cpu, val: u8) {
     let carry = cpu.p.get(flags::C) as u16;
     let a = cpu.a as u16;
     let v = val as u16;
@@ -130,9 +130,95 @@ fn op_adc(cpu: &mut Cpu, val: u8) {
     cpu.a = r;
 }
 
+/// 65C02 decimal-mode ADC (6502.org "Decimal Mode" tutorial, sequences 1
+/// and 2): C is the decimal carry; N and Z reflect the BCD result (valid
+/// on the CMOS part); V follows the same intermediate value the chip uses.
+fn adc_decimal(cpu: &mut Cpu, val: u8) {
+    let a = cpu.a as u16;
+    let b = val as u16;
+    let c = cpu.p.get(flags::C) as u16;
+    let mut lo = (a & 0x0F) + (b & 0x0F) + c;
+    if lo >= 0x0A {
+        lo = ((lo + 0x06) & 0x0F) + 0x10;
+    }
+    let mut sum = (a & 0xF0) + (b & 0xF0) + lo;
+    let signed = ((a & 0xF0) as u8 as i8 as i16) + ((b & 0xF0) as u8 as i8 as i16) + lo as i16;
+    cpu.p.set(flags::V, !(-128..=127).contains(&signed));
+    if sum >= 0xA0 {
+        sum += 0x60;
+    }
+    cpu.p.set(flags::C, sum >= 0x100);
+    let r = sum as u8;
+    cpu.p.set_nz(r);
+    cpu.a = r;
+}
+
+/// 65C02 decimal-mode SBC (6502.org tutorial, sequence 4). C and V are
+/// the same as for the binary subtraction; N and Z reflect the BCD result.
+fn sbc_decimal(cpu: &mut Cpu, val: u8) {
+    let c = cpu.p.get(flags::C) as i16;
+    let ar = cpu.a as u16;
+    let nv = (!val) as u16;
+    let bin = ar + nv + c as u16;
+    cpu.p.set(flags::C, bin > 0xFF);
+    cpu.p.set(flags::V, (!(ar ^ nv) & (ar ^ bin) & 0x80) != 0);
+
+    let a = cpu.a as i16;
+    let b = val as i16;
+    let lo = (a & 0x0F) - (b & 0x0F) + c - 1;
+    let mut r = a - b + c - 1;
+    if r < 0 {
+        r -= 0x60;
+    }
+    if lo < 0 {
+        r -= 0x06;
+    }
+    let r = (r & 0xFF) as u8;
+    cpu.p.set_nz(r);
+    cpu.a = r;
+}
+
+/// ADC; returns the extra cycle the 65C02 spends in decimal mode.
 #[inline]
-fn op_sbc(cpu: &mut Cpu, val: u8) {
-    op_adc(cpu, !val);
+fn op_adc(cpu: &mut Cpu, val: u8) -> u32 {
+    if cpu.p.get(flags::D) {
+        adc_decimal(cpu, val);
+        1
+    } else {
+        adc_binary(cpu, val);
+        0
+    }
+}
+
+/// SBC; returns the extra cycle the 65C02 spends in decimal mode.
+#[inline]
+fn op_sbc(cpu: &mut Cpu, val: u8) -> u32 {
+    if cpu.p.get(flags::D) {
+        sbc_decimal(cpu, val);
+        1
+    } else {
+        adc_binary(cpu, !val);
+        0
+    }
+}
+
+/// Push PC and P (B clear) and vector through `vector`: the IRQ/NMI entry
+/// sequence. Like BRK on the 65C02, it also clears D.
+pub(crate) fn interrupt<R, W>(cpu: &mut Cpu, read: &mut R, write: &mut W, vector: u16)
+where
+    R: FnMut(u16) -> u8,
+    W: FnMut(u16, u8),
+{
+    let pc = cpu.pc;
+    push(cpu, write, (pc >> 8) as u8);
+    push(cpu, write, (pc & 0xFF) as u8);
+    let p = (cpu.p.0 | flags::U) & !flags::B;
+    push(cpu, write, p);
+    cpu.p.set(flags::I, true);
+    cpu.p.set(flags::D, false);
+    let lo = read(vector) as u16;
+    let hi = read(vector.wrapping_add(1)) as u16;
+    cpu.pc = (hi << 8) | lo;
 }
 
 #[inline]
@@ -261,25 +347,25 @@ where
         0x94 => { let (a,_) = mode_zpx(cpu, read); write(a, cpu.y); 4 }
         0x8C => { let (a,_) = mode_abs(cpu, read); write(a, cpu.y); 4 }
         // ── ADC ──
-        0x69 => { let v = fetch(cpu, read);                  op_adc(cpu, v); 2 }
-        0x65 => { let (a,_) = mode_zp(cpu, read);  let v = read(a); op_adc(cpu, v); 3 }
-        0x75 => { let (a,_) = mode_zpx(cpu, read); let v = read(a); op_adc(cpu, v); 4 }
-        0x6D => { let (a,_) = mode_abs(cpu, read); let v = read(a); op_adc(cpu, v); 4 }
-        0x7D => { let (a,p) = mode_absx(cpu, read);let v = read(a); op_adc(cpu, v); 4+p }
-        0x79 => { let (a,p) = mode_absy(cpu, read);let v = read(a); op_adc(cpu, v); 4+p }
-        0x61 => { let (a,_) = mode_indx(cpu, read);let v = read(a); op_adc(cpu, v); 6 }
-        0x71 => { let (a,p) = mode_indy(cpu, read);let v = read(a); op_adc(cpu, v); 5+p }
-        0x72 => { let (a,_) = mode_zpind(cpu, read);let v = read(a); op_adc(cpu, v); 5 } // 65C02 ADC (zp)
+        0x69 => { let v = fetch(cpu, read);                  2 + op_adc(cpu, v) }
+        0x65 => { let (a,_) = mode_zp(cpu, read);  let v = read(a); 3 + op_adc(cpu, v) }
+        0x75 => { let (a,_) = mode_zpx(cpu, read); let v = read(a); 4 + op_adc(cpu, v) }
+        0x6D => { let (a,_) = mode_abs(cpu, read); let v = read(a); 4 + op_adc(cpu, v) }
+        0x7D => { let (a,p) = mode_absx(cpu, read);let v = read(a); 4+p + op_adc(cpu, v) }
+        0x79 => { let (a,p) = mode_absy(cpu, read);let v = read(a); 4+p + op_adc(cpu, v) }
+        0x61 => { let (a,_) = mode_indx(cpu, read);let v = read(a); 6 + op_adc(cpu, v) }
+        0x71 => { let (a,p) = mode_indy(cpu, read);let v = read(a); 5+p + op_adc(cpu, v) }
+        0x72 => { let (a,_) = mode_zpind(cpu, read);let v = read(a); 5 + op_adc(cpu, v) } // 65C02 ADC (zp)
         // ── SBC ──
-        0xE9 => { let v = fetch(cpu, read);                  op_sbc(cpu, v); 2 }
-        0xE5 => { let (a,_) = mode_zp(cpu, read);  let v = read(a); op_sbc(cpu, v); 3 }
-        0xF5 => { let (a,_) = mode_zpx(cpu, read); let v = read(a); op_sbc(cpu, v); 4 }
-        0xED => { let (a,_) = mode_abs(cpu, read); let v = read(a); op_sbc(cpu, v); 4 }
-        0xFD => { let (a,p) = mode_absx(cpu, read);let v = read(a); op_sbc(cpu, v); 4+p }
-        0xF9 => { let (a,p) = mode_absy(cpu, read);let v = read(a); op_sbc(cpu, v); 4+p }
-        0xE1 => { let (a,_) = mode_indx(cpu, read);let v = read(a); op_sbc(cpu, v); 6 }
-        0xF1 => { let (a,p) = mode_indy(cpu, read);let v = read(a); op_sbc(cpu, v); 5+p }
-        0xF2 => { let (a,_) = mode_zpind(cpu, read);let v = read(a); op_sbc(cpu, v); 5 } // 65C02 SBC (zp)
+        0xE9 => { let v = fetch(cpu, read);                  2 + op_sbc(cpu, v) }
+        0xE5 => { let (a,_) = mode_zp(cpu, read);  let v = read(a); 3 + op_sbc(cpu, v) }
+        0xF5 => { let (a,_) = mode_zpx(cpu, read); let v = read(a); 4 + op_sbc(cpu, v) }
+        0xED => { let (a,_) = mode_abs(cpu, read); let v = read(a); 4 + op_sbc(cpu, v) }
+        0xFD => { let (a,p) = mode_absx(cpu, read);let v = read(a); 4+p + op_sbc(cpu, v) }
+        0xF9 => { let (a,p) = mode_absy(cpu, read);let v = read(a); 4+p + op_sbc(cpu, v) }
+        0xE1 => { let (a,_) = mode_indx(cpu, read);let v = read(a); 6 + op_sbc(cpu, v) }
+        0xF1 => { let (a,p) = mode_indy(cpu, read);let v = read(a); 5+p + op_sbc(cpu, v) }
+        0xF2 => { let (a,_) = mode_zpind(cpu, read);let v = read(a); 5 + op_sbc(cpu, v) } // 65C02 SBC (zp)
         // ── AND ──
         0x29 => { let v = fetch(cpu, read);                  op_and(cpu, v); 2 }
         0x25 => { let (a,_) = mode_zp(cpu, read);  let v = read(a); op_and(cpu, v); 3 }
@@ -397,12 +483,22 @@ where
         // ── JMP ──
         0x4C => { cpu.pc = fetch_word(cpu, read); 3 }
         0x6C => {
-            // Indirect JMP with 6502 page-wrap bug: high byte reads from same page as low byte
+            // JMP (abs). The 65C02 fixed the NMOS page-wrap bug: a pointer
+            // at $xxFF takes its high byte from $(xx+1)00, not $xx00.
             let ptr = fetch_word(cpu, read);
             let lo = read(ptr) as u16;
-            let hi = read((ptr & 0xFF00) | ((ptr.wrapping_add(1)) & 0x00FF)) as u16;
+            let hi = read(ptr.wrapping_add(1)) as u16;
             cpu.pc = (hi << 8) | lo;
-            5
+            6
+        }
+        0x7C => {
+            // 65C02 JMP (abs,X)
+            let base = fetch_word(cpu, read);
+            let ptr = base.wrapping_add(cpu.x as u16);
+            let lo = read(ptr) as u16;
+            let hi = read(ptr.wrapping_add(1)) as u16;
+            cpu.pc = (hi << 8) | lo;
+            6
         }
         // ── JSR ──
         0x20 => {
@@ -429,6 +525,7 @@ where
             let p_pushed = cpu.p.0 | flags::B | flags::U;
             push(cpu, write, p_pushed);
             cpu.p.set(flags::I, true);
+            cpu.p.set(flags::D, false); // 65C02: BRK clears decimal mode
             let lo = read(0xFFFE) as u16;
             let hi = read(0xFFFF) as u16;
             cpu.pc = (hi << 8) | lo;
@@ -460,10 +557,45 @@ where
         0x74 => { let (a,_) = mode_zpx(cpu, read); write(a, 0); 4 }                  // STZ zp,X
         0x9C => { let (a,_) = mode_abs(cpu, read); write(a, 0); 4 }                  // STZ abs
         0x9E => { let (a,_) = mode_absx(cpu, read);write(a, 0); 5 }                  // STZ abs,X
+        // BIT #imm affects only Z; the indexed forms behave like BIT zp/abs.
+        0x89 => { let v = fetch(cpu, read); cpu.p.set(flags::Z, (cpu.a & v) == 0); 2 } // BIT #imm
+        0x34 => { let (a,_) = mode_zpx(cpu, read); let v = read(a); op_bit(cpu, v); 4 }   // BIT zp,X
+        0x3C => { let (a,p) = mode_absx(cpu, read);let v = read(a); op_bit(cpu, v); 4+p } // BIT abs,X
+        // TSB / TRB: Z = (A & M) == 0, then set / clear A's bits in M.
+        0x04 => { let (a,_) = mode_zp(cpu, read);  let v = read(a); cpu.p.set(flags::Z, (cpu.a & v) == 0); write(a, v | cpu.a); 5 }  // TSB zp
+        0x0C => { let (a,_) = mode_abs(cpu, read); let v = read(a); cpu.p.set(flags::Z, (cpu.a & v) == 0); write(a, v | cpu.a); 6 }  // TSB abs
+        0x14 => { let (a,_) = mode_zp(cpu, read);  let v = read(a); cpu.p.set(flags::Z, (cpu.a & v) == 0); write(a, v & !cpu.a); 5 } // TRB zp
+        0x1C => { let (a,_) = mode_abs(cpu, read); let v = read(a); cpu.p.set(flags::Z, (cpu.a & v) == 0); write(a, v & !cpu.a); 6 } // TRB abs
+        // WDC W65C02S: WAI / STP
+        0xCB => { cpu.waiting = true; 3 }
+        0xDB => { cpu.stopped = true; 3 }
+        // Rockwell/WDC bit ops: RMBn ($n7, n<8), SMBn ($n7, n>=8)
+        op if op & 0x0F == 0x07 => {
+            let (a,_) = mode_zp(cpu, read);
+            let v = read(a);
+            let mask = 1u8 << ((op >> 4) & 0x07);
+            let r = if op >= 0x80 { v | mask } else { v & !mask };
+            write(a, r);
+            5
+        }
+        // BBRn ($nF, n<8) / BBSn ($nF, n>=8): zp, rel
+        op if op & 0x0F == 0x0F => {
+            let (a,_) = mode_zp(cpu, read);
+            let v = read(a);
+            let set = v & (1u8 << ((op >> 4) & 0x07)) != 0;
+            let cond = if op >= 0x80 { set } else { !set };
+            5 + branch(cpu, read, cond)
+        }
         // ── NOP ──
         0xEA => 2,
-        // ── Illegal / undocumented: treat as 2-cycle NOP ──
-        _ => 2,
+        // 65C02 undefined opcodes are NOPs with fixed lengths and timings.
+        0x02 | 0x22 | 0x42 | 0x62 | 0x82 | 0xC2 | 0xE2 => { let _ = fetch(cpu, read); 2 }
+        0x44 => { let _ = fetch(cpu, read); 3 }
+        0x54 | 0xD4 | 0xF4 => { let _ = fetch(cpu, read); 4 }
+        0x5C => { let _ = fetch_word(cpu, read); 8 }
+        0xDC | 0xFC => { let _ = fetch_word(cpu, read); 4 }
+        // Remaining $x3 / $xB opcodes: one byte, one cycle.
+        _ => 1,
     }
 }
 
@@ -645,5 +777,150 @@ mod tests {
         cpu.a = 0x99;
         run(&mut cpu, &mut mem, 1);
         assert_eq!(mem.0[0x4000], 0x99, "STA (zp) must write through the zp pointer with no index");
+    }
+
+    /// Run one ADC or SBC immediate in decimal mode and return (A, C).
+    fn bcd(op: u8, a: u8, v: u8, carry: bool) -> (u8, bool) {
+        let mut mem = Mem::new();
+        mem.load(0x0800, &[0xF8, op, v]); // SED; ADC/SBC #v
+        let mut cpu = new_cpu_at(0x0800);
+        cpu.a = a;
+        cpu.p.set(flags::C, carry);
+        run(&mut cpu, &mut mem, 2);
+        (cpu.a, cpu.p.get(flags::C))
+    }
+
+    #[test]
+    fn decimal_mode_adc() {
+        assert_eq!(bcd(0x69, 0x09, 0x01, false), (0x10, false));
+        assert_eq!(bcd(0x69, 0x58, 0x46, false), (0x04, true));
+        assert_eq!(bcd(0x69, 0x99, 0x01, false), (0x00, true));
+        assert_eq!(bcd(0x69, 0x12, 0x34, true), (0x47, false));
+    }
+
+    #[test]
+    fn decimal_mode_sbc() {
+        assert_eq!(bcd(0xE9, 0x10, 0x01, true), (0x09, true));
+        assert_eq!(bcd(0xE9, 0x50, 0x25, true), (0x25, true));
+        assert_eq!(bcd(0xE9, 0x00, 0x01, true), (0x99, false));
+        assert_eq!(bcd(0xE9, 0x46, 0x12, false), (0x33, true));
+    }
+
+    #[test]
+    fn decimal_result_sets_z_on_65c02() {
+        let mut mem = Mem::new();
+        mem.load(0x0800, &[0xF8, 0x69, 0x01]); // SED; ADC #$01
+        let mut cpu = new_cpu_at(0x0800);
+        cpu.a = 0x99;
+        run(&mut cpu, &mut mem, 2);
+        assert!(cpu.p.get(flags::Z), "65C02 sets Z from the BCD result ($00)");
+    }
+
+    #[test]
+    fn jmp_indirect_does_not_wrap_within_page() {
+        let mut mem = Mem::new();
+        mem.0[0x12FF] = 0x34;
+        mem.0[0x1300] = 0x56; // 65C02 reads the high byte here
+        mem.0[0x1200] = 0x99; // the NMOS bug would read here
+        mem.load(0x0800, &[0x6C, 0xFF, 0x12]);
+        let mut cpu = new_cpu_at(0x0800);
+        run(&mut cpu, &mut mem, 1);
+        assert_eq!(cpu.pc, 0x5634);
+    }
+
+    #[test]
+    fn jmp_absolute_indexed_indirect() {
+        let mut mem = Mem::new();
+        mem.0[0x2004] = 0x00;
+        mem.0[0x2005] = 0x30;
+        mem.load(0x0800, &[0x7C, 0x00, 0x20]); // JMP ($2000,X)
+        let mut cpu = new_cpu_at(0x0800);
+        cpu.x = 4;
+        run(&mut cpu, &mut mem, 1);
+        assert_eq!(cpu.pc, 0x3000);
+    }
+
+    #[test]
+    fn tsb_trb_and_bit_immediate() {
+        let mut mem = Mem::new();
+        mem.0[0x0010] = 0b1010_0000;
+        mem.load(0x0800, &[
+            0x04, 0x10, // TSB $10
+            0x14, 0x10, // TRB $10
+            0x89, 0x01, // BIT #$01
+        ]);
+        let mut cpu = new_cpu_at(0x0800);
+        cpu.a = 0b0000_0011;
+        run(&mut cpu, &mut mem, 1);
+        assert_eq!(mem.0[0x0010], 0b1010_0011);
+        assert!(cpu.p.get(flags::Z), "TSB: A & M was zero before the set");
+        run(&mut cpu, &mut mem, 1);
+        assert_eq!(mem.0[0x0010], 0b1010_0000);
+        assert!(!cpu.p.get(flags::Z), "TRB: A & M was non-zero before the clear");
+        cpu.p.set(flags::N, true);
+        run(&mut cpu, &mut mem, 1);
+        assert!(!cpu.p.get(flags::Z));
+        assert!(cpu.p.get(flags::N), "BIT #imm must leave N alone");
+    }
+
+    #[test]
+    fn rmb_smb_bbr_bbs() {
+        let mut mem = Mem::new();
+        mem.0[0x0020] = 0x00;
+        mem.load(0x0800, &[
+            0xB7, 0x20,       // SMB3 $20
+            0x3F, 0x20, 0x10, // BBR3 $20,+16 (not taken: bit set)
+            0xBF, 0x20, 0x02, // BBS3 $20,+2  (taken -> $080A)
+            0xEA, 0xEA,
+            0x37, 0x20,       // $080A: RMB3 $20
+        ]);
+        let mut cpu = new_cpu_at(0x0800);
+        run(&mut cpu, &mut mem, 1);
+        assert_eq!(mem.0[0x0020], 0x08);
+        run(&mut cpu, &mut mem, 1);
+        assert_eq!(cpu.pc, 0x0805, "BBR3 must fall through when bit 3 is set");
+        run(&mut cpu, &mut mem, 1);
+        assert_eq!(cpu.pc, 0x080A, "BBS3 must branch when bit 3 is set");
+        run(&mut cpu, &mut mem, 1);
+        assert_eq!(mem.0[0x0020], 0x00);
+    }
+
+    #[test]
+    fn undefined_opcodes_skip_their_operands() {
+        let mut mem = Mem::new();
+        mem.load(0x0800, &[0x02, 0xA9, 0x5C, 0x00, 0x00, 0x03, 0xA2, 0x42]);
+        let mut cpu = new_cpu_at(0x0800);
+        run(&mut cpu, &mut mem, 4); // NOP #imm; NOP abs (5C); 1-byte NOP; LDX #$42
+        assert_eq!(cpu.x, 0x42);
+    }
+
+    #[test]
+    fn irq_is_masked_by_i_and_taken_when_clear() {
+        let mut mem = Mem::new();
+        mem.0[0xFFFE] = 0x00;
+        mem.0[0xFFFF] = 0x90;
+        let mut cpu = new_cpu_at(0x1234);
+        cpu.p.set(flags::I, true);
+        let mem_ptr: *mut Mem = &mut mem;
+        let taken = cpu.irq(
+            |a| unsafe { (&(*mem_ptr).0)[a as usize] },
+            |a, v| unsafe { (&mut (*mem_ptr).0)[a as usize] = v },
+        );
+        assert_eq!(taken, 0);
+        assert_eq!(cpu.pc, 0x1234);
+
+        cpu.p.set(flags::I, false);
+        cpu.p.set(flags::D, true);
+        let taken = cpu.irq(
+            |a| unsafe { (&(*mem_ptr).0)[a as usize] },
+            |a, v| unsafe { (&mut (*mem_ptr).0)[a as usize] = v },
+        );
+        assert_eq!(taken, 7);
+        assert_eq!(cpu.pc, 0x9000);
+        assert!(cpu.p.get(flags::I));
+        assert!(!cpu.p.get(flags::D), "65C02 clears D on interrupt entry");
+        assert_eq!(mem.0[0x01FF], 0x12);
+        assert_eq!(mem.0[0x01FE], 0x34);
+        assert_eq!(mem.0[0x01FD] & flags::B, 0, "IRQ pushes P with B clear");
     }
 }

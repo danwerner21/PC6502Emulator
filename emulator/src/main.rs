@@ -10,11 +10,12 @@ fn main() {
 
     if video {
         let shared: emulator::video_server::SharedVideo = Default::default();
-        let (kbd_tx, kbd_rx) = std::sync::mpsc::channel();
-        match emulator::video_server::spawn(&video_addr, shared.clone(), kbd_tx) {
+        let audio: emulator::video_server::SharedAudio = Default::default();
+        let (input_tx, input_rx) = std::sync::mpsc::channel::<emulator::video_server::HostInput>();
+        match emulator::video_server::spawn(&video_addr, shared.clone(), audio.clone(), input_tx) {
             Ok(_) => {
                 eprintln!("Video: serving http://{video_addr}/  (frame: /frame, ws: /ws)");
-                machine.run_with_video(shared, kbd_rx);
+                machine.run_with_video(shared, audio, input_rx);
             }
             Err(e) => {
                 eprintln!("Video: ERROR — could not bind {video_addr}: {e} (running console-only)");

@@ -8,8 +8,9 @@
   ```
 - No system libraries required beyond the Rust standard library.
 - `ca65`, `ld65`, `srec_cat` — only needed if you want to rebuild the firmware
-  from source in `PC6502_firmware_source/`. Pre-built artifacts are already
-  present in `disk_image/` and `PC6502_firmware_source/rom.hex`.
+  from source. The firmware and DOS/65 sources live in the separate
+  `6x0x-DOS65` tree (`6502PC_firmware/`, outputs in `bin/6502PC/`).
+  Pre-built copies of `rom.hex` and `pcdos65.s19` are in `disk_image/`.
 - **On the `/mnt/fileserver` CIFS mount only**, one-time per host/checkout:
   ```bash
   bash emulator/scripts/ensure-local-cargo-target.sh
@@ -43,8 +44,7 @@ The emulator needs an 8 KiB ROM image split into Base and VIDEO banks.
 The pre-built file lives at:
 
 ```
-PC6502_firmware_source/rom.hex   ← canonical
-emulator/disk_image/rom.hex      ← identical copy (convenience)
+emulator/disk_image/rom.hex      ← copy of 6x0x-DOS65/bin/6502PC/rom.hex
 ```
 
 The emulator finds the ROM two ways (in order):
@@ -82,7 +82,7 @@ boot) hangs waiting for a real sector.
 **Minimal — Base ROM only, reach Supermon prompt:**
 
 ```bash
-PC6502_ROM_HEX=../PC6502_firmware_source/rom.hex \
+PC6502_ROM_HEX=disk_image/rom.hex \
   cargo run --release -- --config config/default.toml
 ```
 
@@ -91,9 +91,10 @@ and prompt `>` then blocks on ACIA RX input; type commands via stdin
 (piped or interactive — the emulator polls `$EF85` RDRF).
 
 When stdin is a real terminal, the emulator puts it in raw mode and feeds
-each keypress to ACIA RX immediately — no Enter needed. **Ctrl-C exits**
-the emulator (it's delivered as a plain byte rather than a signal, since raw
-mode disables the terminal's own SIGINT handling); **Ctrl-D** also exits.
+each keypress to ACIA RX immediately — no Enter needed. **Ctrl-] exits**
+the emulator. Ctrl-C and Ctrl-D go to the guest as ordinary bytes (DOS/65
+uses them), since raw mode disables the terminal's own signal keys.
+The CPU runs at `cpu_hz` (default 2 MHz, the real board's clock) in real time.
 When piping input, send it after the boot banner/prompt has appeared —
 bytes that arrive before the ROM's own serial init (`SERIALINIT`) completes
 are cleared by its ACIA reset, same as a real UART would drop bytes that
@@ -102,7 +103,7 @@ arrive before it's initialized.
 **Full boot — VIDEO ROM + disk, reach DOS/65 `A>` prompt:**
 
 ```bash
-PC6502_ROM_HEX=../PC6502_firmware_source/rom.hex \
+PC6502_ROM_HEX=disk_image/rom.hex \
 PC6502_DISK_IMG=disk_image/disk.img \
   cargo run --release -- --config my.toml
 ```
@@ -128,10 +129,10 @@ scripts/run-console-video.sh            # defaults to config/default.toml
 
 This starts the console (this terminal, same as the minimal example above)
 and a web viewer of the video card as one on-demand session — nothing is
-left running once you exit (Ctrl-C/Ctrl-D). At the base ROM's Supermon
+left running once you exit (Ctrl-]). At the base ROM's Supermon
 prompt (blocks silently on input — it does not print a spontaneous `>`),
 type `G FB9A` to invoke the same 60-sector IDE loader the VIDEO ROM bank
-runs automatically (`PC6502_firmware_source/6502PCbios.lst:2726` — this
+runs automatically (`6x0x-DOS65/6502PC_firmware/6502PCbios.lst` — this
 address is specific to the current `PC6502BIOS`-defined base-bank build;
 re-derive it from a fresh `.lst` if the ROM is ever reassembled). This
 reaches `A>` the same as the VIDEO ROM path above, but keeps `CONSOLE=$04`
@@ -143,17 +144,28 @@ on the host itself. `GET /frame` returns a single BMP snapshot for
 non-interactive checks. Change the bind address with `video_addr` in your
 config or the `PC6502_VIDEO_ADDR` env var.
 
-Known limitation: wyrmhold's title screen waits for a keypress
-(`DOS65_OS/software/wyrmhold/ui.asm` `getkey`) before the in-game viewport
-renders, but its keyboard reads (`FC_CHRIN`) are hardcoded to function 20
-in the firmware dispatch table — the video console's own (PS/2) keyboard
-handler — regardless of `CONSOLE`/ROM bank. This emulator has no PS/2
-scancode-injection path for that console (a separate, pre-existing gap;
-see `specifications/memory-mapped-video-investigation.md` §6.3), so typing
-at this ACIA/serial terminal cannot advance past the title screen — the
-same wall a real human at this console hits. The title screen itself
-(chargen-uploaded tile glyphs, direct-VRAM scene fills) does render
-correctly and is real, substantial video-card output.
+Keyboard and mouse: click the browser canvas and type; keys go to the
+Multi-I/O card's PS/2 keyboard port (the video console's keyboard), not to
+the serial console. Double-click the canvas to capture the mouse for the
+PS/2 mouse port (Esc releases it). Set `PC6502_KBD_TRACE=1` to log every
+scancode the emulator receives from the browser.
+
+Sound and joysticks: the browser plays the ISA sound card (AY-3-8910 at
+`$E230`, `sound_io_base`). Browsers only start audio after a click or key
+press on the page, so click once; the status bar shows "sound on". Game
+controllers plugged into the browser's machine become the card's two
+joysticks (stick or d-pad, buttons 1 and 2 = fire A and B). Some browsers
+only expose controllers to pages served over https or from localhost.
+
+Boot image: applications call the banked driver through FARCALL, whose
+dispatcher at task 1 `$C000` routes each function number. That driver is
+part of the boot region (LBA 0-59), which the real machine gets by
+loading `pcdos65.s19` and running the ROM's WBOOT. The `.IMG` files'
+boot regions hold an older driver build that lacks the video console and
+keyboard functions (wyrmhold's FC_CHRIN, LOCATE, COLOR...), so
+`config/default.toml` sets `boot_image` to `disk_image/pcdos65.s19`, which
+the emulator puts into the boot region in memory at startup (the image file
+is untouched). The startup line `Boot image:` confirms it.
 
 ---
 
@@ -164,7 +176,13 @@ Copy `config/default.toml` and edit as needed:
 | Key | Default | When to change |
 |---|---|---|
 | `rom_bank` | `"base"` | Set `"video"` for unattended DOS/65 boot (M3+) |
-| `cpu_subtype` | `"nmos_6502"` | Change to `"cmos_65c02"` if hardware confirms a 65C02 |
+| `cpu_subtype` | `"cmos65c02"` | Informational; the CPU core is always a 65C02 |
+| `cpu_hz` | `2_000_000` | Real-time CPU clock the emulator paces to (also the sound PSG clock); `0` = unthrottled |
+| `boot_image` | *(unset; default.toml sets it)* | S-record boot image put into LBA 0-59 at startup, like WBOOT (or `PC6502_BOOT_IMAGE`) |
+| `sound_io_base` | `0x230` | ISA I/O port of the sound card (its SW2 setting); CPU address `$E000` + port |
+| `disk_write_back` | `true` | `false` keeps DOS/65 disk writes in memory only (lost on exit) |
+| `isa_ram_writes_visible` | `false` | `true` if on-board RAM writes reach the ISA bus (video-card snoop) |
+| `printer_output` | *(unset)* | File the Multi-I/O printer port appends to (or `PC6502_PRINTER`) |
 | `rtc_policy` | `"host"` | `"fixed"` + `rtc_epoch` for reproducible test epochs |
 | `open_bus.value` | `0xEA` | `0xFF` is the other common candidate; never `0x00` |
 | `disk_image` | *(unset)* | Set to `"disk_image/disk.img"` (or use env var) |
@@ -183,14 +201,9 @@ cd emulator/
 cargo test
 ```
 
-- **M1** resolves `rom.hex` by searching upward from `CARGO_MANIFEST_DIR`
-  for `PC6502_firmware_source/rom.hex`, so it finds the fixture
-  unmodified from both the main checkout and a worktree. **M2** still
-  walks a fixed three directories up, which only reaches the fixture
-  from a worktree; from the main checkout it fails its assertion unless
-  `PC6502_ROM_HEX` is set. Neither test skips silently if the fixture
-  can't be found — both fail with an assertion naming the path they
-  tried. Set `PC6502_ROM_HEX` to override the lookup for either.
+- The gate tests load `disk_image/rom.hex` from the crate (set
+  `PC6502_ROM_HEX` to use another). They fail, naming the path, if it
+  is missing.
 - **M3, M4, M5** integration tests using real artifacts need the disk
   image:
   ```bash
@@ -260,7 +273,7 @@ through the same small range of addresses, the CPU is looping (e.g.
 waiting on a peripheral that never responds).
 
 ```bash
-PC6502_ROM_HEX=../PC6502_firmware_source/rom.hex \
+PC6502_ROM_HEX=disk_image/rom.hex \
   cargo run --release -- --config config/default.toml --debug
 ```
 

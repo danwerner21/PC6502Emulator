@@ -3,10 +3,14 @@ use crate::config::{Config, RomBank};
 use crate::cpu::Cpu;
 use crate::disk::DiskImage;
 use crate::rom::Rom;
-use crate::video_server::SharedVideo;
+use crate::video_server::{HostInput, SharedAudio, SharedVideo};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
+
+/// Console byte that quits the emulator: Ctrl-] (as in telnet). Ctrl-C and
+/// Ctrl-D are delivered to the guest -- DOS/65 uses them.
+pub const EXIT_KEY: u8 = 0x1D;
 
 /// Top-level machine: owns the CPU, bus, and all peripherals.
 pub struct Machine {
@@ -14,6 +18,8 @@ pub struct Machine {
     pub bus: Bus,
     /// When true, `run()` prints a one-line CPU status to stderr every 1000 cycles.
     pub debug: bool,
+    /// Emulated clock rate the run loop paces to; 0 = as fast as possible.
+    pub cpu_hz: u64,
     diag: StartupDiag,
 }
 
@@ -28,6 +34,9 @@ struct StartupDiag {
     disk_sectors: Option<u32>,
     /// The configured disk path, set only when `DiskImage::load()` failed for it.
     disk_error: Option<String>,
+    disk_write_back: bool,
+    /// Outcome of installing `Config::boot_image`, when one is set.
+    boot_image_note: Option<String>,
 }
 
 fn rom_bank_str(bank: &RomBank) -> &'static str {
@@ -93,12 +102,23 @@ impl Machine {
         };
 
         let disk_path = cfg.disk_image.clone();
+        let mut boot_image_note: Option<String> = None;
         let disk_result = cfg
             .disk_image
             .as_ref()
             .map(|p| DiskImage::load(p).map(|d| (p.clone(), d)));
         let (disk, disk_sectors, disk_error) = match disk_result {
-            Some(Ok((_, d))) => {
+            Some(Ok((_, mut d))) => {
+                d.set_write_back(cfg.disk_write_back);
+                if let Some(path) = &cfg.boot_image {
+                    boot_image_note = Some(match std::fs::read_to_string(path) {
+                        Ok(text) => match d.install_boot_image(&text) {
+                            Ok(n) => format!("{path} ({n} bytes into LBA 0-59, in memory only, as WBOOT would)"),
+                            Err(e) => format!("ERROR — {path}: {e} (booting what is on the disk)"),
+                        },
+                        Err(e) => format!("ERROR — cannot read {path}: {e} (booting what is on the disk)"),
+                    });
+                }
                 let sectors = d.sector_count();
                 (Some(d), Some(sectors), None)
             }
@@ -114,11 +134,13 @@ impl Machine {
             disk_path,
             disk_sectors,
             disk_error,
+            disk_write_back: cfg.disk_write_back,
+            boot_image_note,
         };
 
         let bus = Bus::new(&cfg, rom, disk);
         let cpu = Cpu::new();
-        Machine { cpu, bus, debug: false, diag }
+        Machine { cpu, bus, debug: false, cpu_hz: cfg.cpu_hz, diag }
     }
 
     /// Construct directly from a CPU and bus, bypassing config-based ROM/disk
@@ -130,6 +152,7 @@ impl Machine {
             cpu,
             bus,
             debug: false,
+            cpu_hz: 0,
             diag: StartupDiag {
                 config_path: None,
                 rom_hex_path: None,
@@ -138,20 +161,35 @@ impl Machine {
                 disk_path: None,
                 disk_sectors: None,
                 disk_error: None,
+                disk_write_back: false,
+                boot_image_note: None,
             },
         }
     }
 
-    /// Execute one instruction.  Returns cycles consumed.
+    /// Execute one instruction, or enter the IRQ handler first when the bus
+    /// IRQ line is asserted and unmasked.  Returns cycles consumed.
     pub fn step_one(&mut self) -> u32 {
+        let irq = self.bus.irq_line();
         // Safety: read and write callbacks are called sequentially by the CPU,
         // never concurrently, so aliasing the bus pointer is sound.
         let bus: *mut Bus = &mut self.bus;
         let cpu = &mut self.cpu;
-        cpu.step(
-            |addr| unsafe { (*bus).read(addr) },
-            |addr, val| unsafe { (*bus).write(addr, val) },
-        )
+        let mut cycles = 0;
+        if irq {
+            cycles = cpu.irq(
+                |addr| unsafe { (*bus).read(addr) },
+                |addr, val| unsafe { (*bus).write(addr, val) },
+            );
+        }
+        if cycles == 0 {
+            cycles = cpu.step(
+                |addr| unsafe { (*bus).read(addr) },
+                |addr, val| unsafe { (*bus).write(addr, val) },
+            );
+        }
+        self.bus.clock += cycles as u64;
+        cycles
     }
 
     /// Print config/ROM/disk/reset-vector diagnostics to stderr. Always runs
@@ -177,7 +215,16 @@ impl Machine {
             }
         }
         match (self.diag.disk_path.as_deref(), self.diag.disk_sectors) {
-            (Some(path), Some(sectors)) => eprintln!("Disk: {} ({} sectors)", path, sectors),
+            (Some(path), Some(sectors)) => eprintln!(
+                "Disk: {} ({} sectors, {})",
+                path,
+                sectors,
+                if self.diag.disk_write_back {
+                    "writes saved to the file"
+                } else {
+                    "writes kept in memory only"
+                }
+            ),
             (Some(_), None) => {
                 let path = self.diag.disk_error.as_deref().unwrap_or("<unknown>");
                 let cwd = std::env::current_dir()
@@ -190,137 +237,157 @@ impl Machine {
             }
             (None, _) => eprintln!("Disk: none — XT-IDE returns zeros"),
         }
+        if let Some(note) = &self.diag.boot_image_note {
+            eprintln!("Boot image: {note}");
+        }
         eprintln!("Reset vector: ${:04X}", self.cpu.pc);
     }
 
-    /// Run with RESET, feed stdin into ACIA RX, and drain ACIA output to
-    /// stdout in a loop. Ctrl-C and Ctrl-D from stdin exit the loop cleanly.
+    /// Run with RESET: this terminal is the serial console (stdin -> ACIA
+    /// RX, ACIA TX -> stdout). Ctrl-] quits.
     pub fn run(&mut self) {
         self.run_loop(None, None);
     }
 
-    /// Like `run()`, but also publishes a `VideoCard` snapshot into `shared`
-    /// on a throttled cadence, for a concurrently-running video server
-    /// (`video_server::spawn`) to decode/serve frames from, and drains real
-    /// host keystrokes relayed from that server's WebSocket (`keyboard`)
-    /// into the Multi-I/O keyboard controller every tick. Console/ACIA
-    /// behavior is identical to `run()` -- video/keyboard are a purely
-    /// additive observer/input path, per the architecture note that DOS/65
-    /// and the monitor stay on ACIA/serial and the video card (plus its
-    /// keyboard) is a separate path.
-    pub fn run_with_video(&mut self, shared: SharedVideo, keyboard: mpsc::Receiver<u8>) {
-        self.run_loop(Some(shared), Some(keyboard));
+    /// Like `run()`, plus the browser session: publishes the video card
+    /// into `shared` and the sound card's audio into `audio` for the video
+    /// server, and feeds browser input (`input`) to the Multi-I/O card's PS/2
+    /// ports and the sound card's joystick ports. The serial
+    /// console is unchanged -- DOS/65 and the monitor stay on the ACIA; the
+    /// video card and its keyboard are a separate path.
+    pub fn run_with_video(&mut self, shared: SharedVideo, audio: SharedAudio, input: mpsc::Receiver<HostInput>) {
+        self.run_loop(Some((shared, audio)), Some(input));
     }
 
-    fn run_loop(&mut self, video: Option<SharedVideo>, keyboard: Option<mpsc::Receiver<u8>>) {
+    fn run_loop(&mut self, session: Option<(SharedVideo, SharedAudio)>, input: Option<mpsc::Receiver<HostInput>>) {
         {
             let bus = &mut self.bus;
             self.cpu.reset(|addr| bus.read(addr));
         }
         self.print_startup_diagnostics();
+        match self.cpu_hz {
+            0 => eprintln!("Clock: unthrottled (sound and frames assume 2 MHz)"),
+            hz => eprintln!("Clock: {}.{:03} MHz", hz / 1_000_000, (hz % 1_000_000) / 1000),
+        }
+        eprintln!("Console: this terminal is the PC6502 serial console. Press Ctrl-] to quit.");
 
         // Raw mode delivers each keypress as soon as it's typed, without
-        // waiting for Enter. It also disables the terminal's own SIGINT
-        // handling, so Ctrl-C arrives as a plain byte (0x03) below instead
-        // of killing the process — that's why we check for it explicitly.
-        // If stdin isn't a real TTY (e.g. piped input) this fails and we
-        // fall back to plain reads; piped bytes still arrive without needing
-        // raw mode.
+        // waiting for Enter, and turns off the terminal's own signal keys,
+        // so Ctrl-C reaches the guest as a plain byte. If stdin isn't a real
+        // TTY (e.g. piped input) this fails and we fall back to plain reads.
         let _raw_mode_guard = crossterm::terminal::enable_raw_mode()
             .ok()
             .map(|_| RawModeGuard);
 
         let stdin_rx = spawn_stdin_reader();
 
+        // PC6502_KBD_TRACE=1: print each scancode byte drained from the
+        // browser session, for verifying the browser->WS->channel->
+        // controller relay live. Separate from --debug because the heartbeat
+        // there prints every 1000 cycles -- far too noisy to spot keystrokes.
+        let kbd_trace = std::env::var_os("PC6502_KBD_TRACE").is_some();
+
+        // Emulation runs in slices of about 1 ms of emulated time. Between
+        // slices the loop moves console and browser I/O and then sleeps
+        // until wall-clock time catches up with emulated time, so the guest
+        // runs at the real machine's speed (delay loops, game timing) and
+        // the I/O threads always get CPU time. Unthrottled (cpu_hz = 0), it
+        // yields once per slice instead.
+        let hz = self.cpu_hz;
+        let slice_cycles: u64 = if hz > 0 { (hz / 1000).max(100) } else { 20_000 };
+        // The video card's frames are 60 Hz of emulated time.
+        let frame_base_hz: u64 = if hz > 0 { hz } else { 2_000_000 };
+        let frame_cycles: u64 = (frame_base_hz / 60).max(1);
+        const MIN_PUBLISH_INTERVAL: Duration = Duration::from_millis(10);
+        const MAX_LAG: Duration = Duration::from_millis(200);
+
         let mut total: u64 = 0;
+        let mut next_frame_at = frame_cycles;
         let mut next_debug_at: u64 = 1000;
         let mut last_acia_byte: Option<u8> = None;
-        let mut last_video_publish = Instant::now();
-        const VIDEO_PUBLISH_INTERVAL: Duration = Duration::from_millis(50);
+        let mut published_gen: Option<u64> = None;
+        let mut last_publish = Instant::now();
+        let mut pace_origin = Instant::now();
+        let mut pace_cycles: u64 = 0;
+        let mut audio_buf: Vec<i16> = Vec::new();
+        // 20 ms of interleaved stereo.
+        const AUDIO_CHUNK: usize = (crate::sound::SAMPLE_RATE as usize / 50) * 2;
 
         loop {
-            total += self.step_one() as u64;
+            let slice_end = total + slice_cycles;
+            while total < slice_end {
+                total += self.step_one() as u64;
+                if total >= next_frame_at {
+                    next_frame_at += frame_cycles;
+                    // Frame start: the card latches its sprite table; the
+                    // snapshot taken here is the state the frame shows.
+                    self.bus.video_mut().start_frame();
+                    if let Some((shared, _)) = &session {
+                        let gen = self.bus.video().generation();
+                        if published_gen != Some(gen) && last_publish.elapsed() >= MIN_PUBLISH_INTERVAL {
+                            *shared.lock().unwrap() = self.bus.video().clone();
+                            published_gen = Some(gen);
+                            last_publish = Instant::now();
+                        }
+                    }
+                }
+            }
 
-            // Yield every instruction so sibling OS threads (video_server.rs's
-            // WebSocket reader thread; spawn_stdin_reader's thread) get a
-            // scheduling opportunity. Nothing else in this loop ever blocks
-            // -- step_one() and every try_iter() drain below are
-            // non-blocking -- so without this it runs as a tight,
-            // always-runnable spin that can starve sibling threads under
-            // real OS scheduling. Confirmed via direct KBD_DAT/KBD_ST
-            // tracing (pe-eqzs): with this loop never yielding, a scancode
-            // pushed by the WS reader thread sat in the keyboard queue with
-            // zero further status polls -- i.e. firmware's own getkey
-            // polling loop stopped running entirely -- for 30-90+ real
-            // seconds; the same trace with incidental scheduling
-            // opportunities (host process substitutions that happened to
-            // yield periodically) showed polling and delivery resume
-            // immediately. Direct, synchronous `Bus::push_scancode` calls
-            // (as this crate's step_one()-driven gate tests use) never
-            // touch that thread, so no such test can see this class of bug.
-            // This fix measurably improves the failure mode (from "the WS
-            // thread can go without a scheduling turn indefinitely" to
-            // "yields every instruction, same as any cooperative thread
-            // should") and was sufficient in every repeat of the original,
-            // uncontended reproduction. It is not a substitute for real OS
-            // scheduling fairness: under severe *host-level* contention
-            // (many unrelated runnable threads competing for the same
-            // cores), delivery can still take a long time to win a
-            // scheduling turn, since yield_now() is a hint, not a
-            // guarantee. Yielding only every N instructions was also tried
-            // (N=256) and measured meaningfully better throughput, but was
-            // not reliable even under light contention; every instruction
-            // is the smallest interval and the only cadence that held up
-            // under repeat testing. This emulator still runs at a large
-            // multiple of the real hardware's 1 MHz clock with it.
-            std::thread::yield_now();
+            // Sound card audio -> browser, in chunks of about 20 ms.
+            let samples = self.bus.take_audio();
+            if let Some((_, audio)) = &session {
+                audio_buf.extend_from_slice(&samples);
+                if audio_buf.len() >= AUDIO_CHUNK {
+                    audio.lock().unwrap().push(&audio_buf);
+                    audio_buf.clear();
+                }
+            }
 
-            // Drain buffered serial output to stdout
+            // Serial output -> terminal.
             let out = self.bus.acia_mut().drain_output();
             if !out.is_empty() {
                 use std::io::Write;
-                let _ = std::io::stdout().write_all(&out);
-                let _ = std::io::stdout().flush();
+                let mut stdout = std::io::stdout();
+                let _ = stdout.write_all(&out);
+                let _ = stdout.flush();
                 last_acia_byte = out.last().copied();
             }
 
-            // Feed keystrokes typed since the last cycle into ACIA RX.
+            // Terminal keystrokes -> ACIA RX.
             let mut exit_requested = false;
             for b in stdin_rx.try_iter() {
-                if b == 0x03 || b == 0x04 {
-                    // Ctrl-C / Ctrl-D: exit cleanly rather than delivering
-                    // to the guest.
+                if b == EXIT_KEY {
                     exit_requested = true;
                     break;
                 }
                 self.bus.acia_mut().inject_rx(b);
             }
             if exit_requested {
+                eprint!("\r\n[PC6502 emulator: exit]\r\n");
                 break;
             }
 
-            if let Some(shared) = &video {
-                if last_video_publish.elapsed() >= VIDEO_PUBLISH_INTERVAL {
-                    *shared.lock().unwrap() = self.bus.video().clone();
-                    last_video_publish = Instant::now();
-                }
-            }
-
-            // Deliver real host keystrokes (relayed from the video server's
-            // WebSocket) into the Multi-I/O keyboard controller. Drained
-            // every tick, unthrottled unlike video publish -- input latency
-            // matters for interactive play and this is a cheap non-blocking
-            // channel drain, not an expensive snapshot clone.
-            if let Some(kbd) = &keyboard {
-                for byte in kbd.try_iter() {
-                    self.bus.push_scancode(byte);
+            // Browser keyboard and mouse -> Multi-I/O PS/2 ports.
+            if let Some(rx) = &input {
+                for ev in rx.try_iter() {
+                    match ev {
+                        HostInput::Key(byte) => {
+                            if kbd_trace {
+                                // \r\n: the terminal is in raw mode.
+                                eprint!("[kbd] scancode {byte:02X} from web session\r\n");
+                            }
+                            self.bus.push_scancode(byte);
+                        }
+                        HostInput::Mouse { dx, dy, buttons } => self.bus.push_mouse(dx, dy, buttons),
+                        HostInput::Joystick { port, pressed } => self.bus.set_joystick(port, pressed),
+                    }
                 }
             }
 
             if self.debug {
                 while total >= next_debug_at {
-                    eprintln!(
-                        "[{:>7}] PC={:04X} A={:02X} X={:02X} Y={:02X} SP={:02X}  last_acia='{}'",
+                    eprint!(
+                        "[{:>9}] PC={:04X} A={:02X} X={:02X} Y={:02X} SP={:02X}  last_acia='{}'\r\n",
                         next_debug_at,
                         self.cpu.pc,
                         self.cpu.a,
@@ -331,6 +398,21 @@ impl Machine {
                     );
                     next_debug_at += 1000;
                 }
+            }
+
+            if hz > 0 {
+                let due = Duration::from_nanos(((total - pace_cycles) as u128 * 1_000_000_000 / hz as u128) as u64);
+                let elapsed = pace_origin.elapsed();
+                if due > elapsed {
+                    thread::sleep(due - elapsed);
+                } else if elapsed - due > MAX_LAG {
+                    // The host fell behind (stall, debugger, heavy load):
+                    // carry on from now instead of racing to catch up.
+                    pace_origin = Instant::now();
+                    pace_cycles = total;
+                }
+            } else {
+                thread::yield_now();
             }
         }
     }

@@ -5,17 +5,19 @@
 # runtime-settable.  Override any key by passing --config <file> on the CLI.
 
 # ── OQ-R0.1 ─────────────────────────────────────────────────────────────────
-# CPU part: nmos_6502 or cmos_65c02.
-# Affects undocumented opcodes, decimal-mode behaviour, reset cycle count, and
-# interrupt timing.  Set to nmos_6502 until hardware measurement confirms the
-# installed part.
-cpu_subtype = "nmos6502"
+# CPU part: "nmos6502" or "cmos65c02".  Informational only: the CPU core
+# always implements the 65C02 (W65C02S), because the BIOS uses 65C02-only
+# opcodes (STZ, BRA, PHX/PLX, TSB/TRB, ...).
+cpu_subtype = "cmos65c02"
 
 # ── OQ-R0.2 ─────────────────────────────────────────────────────────────────
-# CPU oscillator frequency in Hz.  The emulator does not enforce wall-clock
-# accuracy, but this knob is required for future timing-sensitive analysis
-# (baud-rate, RTC timebase, XT-IDE wait-state adequacy).
-cpu_hz = 1_000_000
+# CPU clock in Hz.  The run loop paces the CPU to this rate in real time, so
+# BIOS delay loops, key repeat and game timing run at the real machine's
+# speed.  The video card's 60 Hz frames are counted in these cycles.
+# The sound card's PSG shares this clock on the real board, so it also sets
+# every pitch.  2 MHz is the real board's clock.
+# 0 = run as fast as the host allows (frames and sound then assume 2 MHz).
+cpu_hz = 2_000_000
 
 # ── OQ-R0.3 ─────────────────────────────────────────────────────────────────
 # MMU map SRAM contents at power-on.  Physical SRAM is volatile; map contents
@@ -75,7 +77,16 @@ acia_cts_default = true
 # ── Disk image (G-2 / plan-review gap fix) ───────────────────────────────────
 # Path to the raw flat binary disk image used by the XT-IDE controller.
 # Omit or comment out to run without a disk (XT-IDE transfers return zeros).
-disk_image = "/mnt/fileserver/Vintage/Projects/PC6502Emulator/emulator/disk_image/disk.img"
+disk_image = "/mnt/fileserver/Vintage/Projects/PC6502Emulator/DOS65_6502PC.IMG"
+
+# ── Boot image ───────────────────────────────────────────────────────────────
+# S-record boot image (loader + DOS/65 + banked driver) put into the disk's
+# boot region (LBA 0-59) at startup, as loading it and running the ROM's
+# WBOOT does on the real machine.  The disk image file is not modified.
+# The .IMG files' boot regions carry an old driver build whose dispatch table
+# lacks the video console and keyboard functions, so keep this set.
+# Env var: PC6502_BOOT_IMAGE.
+boot_image = "/mnt/fileserver/Vintage/Projects/PC6502Emulator/emulator/disk_image/pcdos65.s19"
 
 # ── ROM HEX file ─────────────────────────────────────────────────────────────
 # Path to the Intel HEX file produced from rom.hex assembly.
@@ -95,3 +106,26 @@ rtc_policy = "host"
 # and "epoch" RTC policies.  $EA (NOP) is the first choice for open_bus (R-6).
 # Default: 2025-01-01 00:00:00 UTC.
 rtc_epoch = 1735689600
+
+# ── Disk write-back ──────────────────────────────────────────────────────────
+# true  = sectors DOS/65 writes are saved to disk_image immediately (like a
+#         real drive).  The image file is changed in place.
+# false = writes are kept in memory and lost when the emulator exits.
+disk_write_back = true
+
+# ── ISA view of on-board RAM writes ──────────────────────────────────────────
+# Whether a CPU write to on-board RAM also appears on the ISA bus, where the
+# video card's outside-window snoop (Video reference §3) would see it.
+# Unconfirmed on hardware; false = on-board RAM writes stay on the board.
+isa_ram_writes_visible = false
+
+# ── Printer (Multi-I/O LPT port) ─────────────────────────────────────────────
+# File that bytes printed to the parallel port are appended to.  Unset = no
+# printer attached (status reads as not ready, so the BIOS times out).
+# Env var: PC6502_PRINTER.
+# printer_output = "printer.txt"
+
+# ── Sound card ───────────────────────────────────────────────────────────────
+# ISA I/O port of the sound card's 8255 (its SW2 setting).  The CPU reaches
+# ISA I/O port N at $E000 + N.  DBASIC and wyrmhold use $230 ($E230).
+sound_io_base = 0x230
