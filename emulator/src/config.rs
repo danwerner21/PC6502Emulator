@@ -1,4 +1,5 @@
 use serde::Deserialize;
+use std::path::{Path, PathBuf};
 
 /// Which 6502 CPU variant to emulate (OQ-R0.1).
 #[derive(Debug, Clone, Deserialize)]
@@ -257,15 +258,28 @@ fn default_video_addr() -> String {
 }
 
 impl Config {
-    pub fn load() -> Self {
-        let args: Vec<String> = std::env::args().collect();
-        let path = args.windows(2).find(|w| w[0] == "--config").map(|w| w[1].as_str().to_string());
+    /// Load the configuration the way the emulator binary does.
+    ///
+    /// `config` is the `--config` path if one was given (relative paths are
+    /// taken from the current directory). Without one, [`find_default_config`]
+    /// looks for `config/default.toml` so the emulator works from a fresh
+    /// clone or an unpacked release with no arguments; if none is found the
+    /// compiled defaults are used.
+    ///
+    /// Precedence, lowest to highest: compiled defaults, config file,
+    /// `PC6502_*` environment variables. Command-line flags are applied on
+    /// top of this by the caller (`main.rs`).
+    pub fn load(config: Option<&str>) -> Self {
+        let path = config
+            .map(str::to_string)
+            .or_else(|| find_default_config().map(|p| p.to_string_lossy().into_owned()));
         let mut cfg = match path {
             Some(p) => Self::load_from_file_path(&p),
             None => Config::default(),
         };
 
         // Env vars override the config file (see QUICKSTART.md ROM/Disk sections).
+        // Their paths are used as given, i.e. relative to the current directory.
         if let Ok(v) = std::env::var("PC6502_ROM_HEX") {
             cfg.rom_hex = Some(v);
         }
@@ -291,6 +305,11 @@ impl Config {
     /// `print_startup_diagnostics` reports "compiled defaults", not the path).
     /// Exposed as `pub` (rather than folded into `load()`) so integration
     /// tests can exercise real-file parsing without faking `argv`.
+    ///
+    /// Relative file paths inside the config (`rom_hex`, `disk_image`,
+    /// `boot_image`, `printer_output`) are resolved against the directory
+    /// that holds the config file, not the current directory, so a config
+    /// shipped next to its ROM and disk images works from anywhere.
     pub fn load_from_file_path(path: &str) -> Self {
         let text = match std::fs::read_to_string(path) {
             Ok(t) => t,
@@ -307,6 +326,17 @@ impl Config {
                 return Config::default();
             }
         };
+        let base = Path::new(path).parent().unwrap_or_else(|| Path::new(""));
+        for field in [
+            &mut cfg.rom_hex,
+            &mut cfg.disk_image,
+            &mut cfg.boot_image,
+            &mut cfg.printer_output,
+        ] {
+            if let Some(p) = field.as_mut() {
+                *p = resolve_relative(base, p);
+            }
+        }
         cfg.config_path = Some(path.to_string());
         cfg
     }
@@ -315,4 +345,31 @@ impl Config {
     pub fn from_toml_str(s: &str) -> Result<Self, toml::de::Error> {
         toml::from_str(s)
     }
+}
+
+/// Resolve a file path written in a config file against `base`, the
+/// directory holding that config file. Absolute paths are returned as is.
+/// `has_root()` matters on Windows, where `/tmp/x` has no drive letter and so
+/// is not `is_absolute()`, yet is still not relative to the config's folder.
+pub fn resolve_relative(base: &Path, p: &str) -> String {
+    let path = Path::new(p);
+    if p.is_empty() || path.is_absolute() || path.has_root() || base.as_os_str().is_empty() {
+        return p.to_string();
+    }
+    base.join(path).to_string_lossy().into_owned()
+}
+
+/// Find `config/default.toml` for a run with no `--config`: first under the
+/// current directory (`cargo run` from the crate), then beside the executable
+/// and up to three levels above it (an unpacked release keeps `config/` next
+/// to the binary; a default `cargo build` puts it in `target/<profile>/`).
+pub fn find_default_config() -> Option<PathBuf> {
+    let rel = Path::new("config").join("default.toml");
+    let mut candidates = vec![rel.clone()];
+    if let Ok(exe) = std::env::current_exe() {
+        for dir in exe.ancestors().skip(1).take(4) {
+            candidates.push(dir.join(&rel));
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
 }

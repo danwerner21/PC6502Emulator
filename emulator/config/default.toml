@@ -76,8 +76,9 @@ acia_cts_default = true
 
 # ── Disk image (G-2 / plan-review gap fix) ───────────────────────────────────
 # Path to the raw flat binary disk image used by the XT-IDE controller.
+# Relative paths in this file are relative to this file's folder (config/).
 # Omit or comment out to run without a disk (XT-IDE transfers return zeros).
-disk_image = "/mnt/fileserver/Vintage/Projects/PC6502Emulator/DOS65_6502PC.IMG"
+disk_image = "../../DOS65_6502PC.IMG"
 
 # ── Boot image ───────────────────────────────────────────────────────────────
 # S-record boot image (loader + DOS/65 + banked driver) put into the disk's
@@ -86,13 +87,13 @@ disk_image = "/mnt/fileserver/Vintage/Projects/PC6502Emulator/DOS65_6502PC.IMG"
 # The .IMG files' boot regions carry an old driver build whose dispatch table
 # lacks the video console and keyboard functions, so keep this set.
 # Env var: PC6502_BOOT_IMAGE.
-boot_image = "/mnt/fileserver/Vintage/Projects/PC6502Emulator/emulator/disk_image/pcdos65.s19"
+boot_image = "../disk_image/pcdos65.s19"
 
 # ── ROM HEX file ─────────────────────────────────────────────────────────────
 # Path to the Intel HEX file produced from rom.hex assembly.
 # The HEX file encodes 8 KiB; the emulator splits it into 4 KiB Base and VIDEO
 # banks.  Omit to run with a blank ($FF-filled) ROM.
-rom_hex = "/mnt/fileserver/Vintage/Projects/PC6502Emulator/emulator/disk_image/rom.hex"
+rom_hex = "../disk_image/rom.hex"
 
 # ── RTC policy ───────────────────────────────────────────────────────────────
 # Clock source for the RTC-72421/72423:

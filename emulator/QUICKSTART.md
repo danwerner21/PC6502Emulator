@@ -33,8 +33,18 @@ cargo build --release
 Run in-place without installing:
 
 ```bash
-cargo run --release -- --config config/default.toml
+cargo run --release              # finds config/default.toml by itself
+cargo run --release -- --video   # also serve the video card to a browser
+cargo run --release -- --help    # list all options
 ```
+
+With no `--config`, the emulator looks for `config/default.toml` in the
+current directory, then beside the executable and up to three folders
+above it, so the release binary also works when run from anywhere.
+
+Command-line options (`--rom`, `--disk`, `--boot-image`, `--rom-bank
+base|video`, `--video`, `--video-addr ADDR`, `--debug`) override the
+`PC6502_*` environment variables, which override the config file.
 
 ---
 
@@ -185,12 +195,18 @@ Copy `config/default.toml` and edit as needed:
 | `printer_output` | *(unset)* | File the Multi-I/O printer port appends to (or `PC6502_PRINTER`) |
 | `rtc_policy` | `"host"` | `"fixed"` + `rtc_epoch` for reproducible test epochs |
 | `open_bus.value` | `0xEA` | `0xFF` is the other common candidate; never `0x00` |
-| `disk_image` | *(unset)* | Set to `"disk_image/disk.img"` (or use env var) |
-| `rom_hex` | *(unset)* | Set to path of `rom.hex` (or use env var) |
+| `disk_image` | *(unset)* | Path to the disk image (or `PC6502_DISK_IMG` / `--disk`) |
+| `rom_hex` | *(unset)* | Path to `rom.hex` (or `PC6502_ROM_HEX` / `--rom`) |
 | `video_addr` | `"0.0.0.0:8090"` | HTTP/WS bind address for `--video` (or `PC6502_VIDEO_ADDR`); remote viewers must browse to this host's real IP/hostname, not `127.0.0.1` |
 
 Pass your config with `--config path/to/my.toml`. Keys absent from the
 file fall back to compiled defaults.
+
+File paths in a config file (`rom_hex`, `disk_image`, `boot_image`,
+`printer_output`) are relative to **the config file's folder**, not the
+current directory — `config/default.toml` uses `../disk_image/rom.hex`.
+Paths given on the command line or in `PC6502_*` variables are relative to
+the current directory as usual.
 
 ---
 

@@ -511,7 +511,7 @@ mod tests {
         let mut card = SoundCard::new(CLOCK);
         init(&mut card);
         // Wyrmhold's A4: period 300 -> 2 MHz / (16 * 300) = 416.7 Hz.
-        psg_write(&mut card, 0, 4, 300 & 0xFF); // channel C (left)
+        psg_write(&mut card, 0, 4, (300u16 & 0xFF) as u8); // channel C (left)
         psg_write(&mut card, 0, 5, (300 >> 8) as u8);
         psg_write(&mut card, 0, 10, 15);
         psg_write(&mut card, 0, 7, 0x3B); // tone C only

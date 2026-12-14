@@ -1,6 +1,6 @@
 //! Integration tests for `Config::load_from_file_path`, the real-file-on-disk
-//! path behind `Config::load()`. `load()` itself reads `std::env::args()` and
-//! can't be driven from a test, so these exercise the file-reading/parsing
+//! path behind `Config::load()`. `load()` also searches for a default config
+//! and reads env vars, so these exercise the file-reading/parsing
 //! helper directly with real temp files.
 
 use emulator::config::{AciaVariant, Config, CpuSubtype, MmuPowerOnFill, RomBank, RtcPolicy};
@@ -93,4 +93,39 @@ fn malformed_toml_falls_back_to_defaults() {
     assert_eq!(cfg.config_path, None);
 
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn relative_paths_resolve_against_config_dir() {
+    let dir = std::env::temp_dir().join(format!("pc6502-config-rel-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("my.toml");
+    let abs = std::env::temp_dir().join("abs-disk.img");
+    std::fs::write(
+        &path,
+        format!(
+            "rom_hex = \"../roms/rom.hex\"\nboot_image = \"boot.s19\"\ndisk_image = {:?}\n",
+            abs.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+
+    let cfg = Config::load_from_file_path(path.to_str().unwrap());
+
+    let expect = |rel: &str| Some(dir.join(rel).to_string_lossy().into_owned());
+    assert_eq!(cfg.rom_hex, expect("../roms/rom.hex"));
+    assert_eq!(cfg.boot_image, expect("boot.s19"));
+    assert_eq!(cfg.disk_image, Some(abs.to_str().unwrap().to_string()));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn shipped_default_config_points_at_real_files() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/config/default.toml");
+    let cfg = Config::load_from_file_path(path);
+    for p in [&cfg.rom_hex, &cfg.boot_image, &cfg.disk_image] {
+        let p = p.as_deref().expect("default.toml should set rom_hex, boot_image and disk_image");
+        assert!(std::path::Path::new(p).is_file(), "default.toml points at missing file {p}");
+    }
 }
