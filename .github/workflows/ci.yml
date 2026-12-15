@@ -91,7 +91,9 @@ jobs:
           name="pc6502-emulator-${version}-${{ matrix.label }}"
           archive=$(bash scripts/package-release.sh "target/release/${{ matrix.exe }}" "$name" dist)
           echo "name=$name" >> "$GITHUB_OUTPUT"
-          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+          # The script prints a bash path (/d/a/... under Git Bash on Windows),
+          # which upload-artifact can't open; hand it a workspace-relative one.
+          echo "archive=emulator/dist/$(basename "$archive")" >> "$GITHUB_OUTPUT"
       - name: Smoke test the packaged binary
         run: |
           # Run from outside the package so the default-config search has to
@@ -104,7 +106,7 @@ jobs:
           echo "$out" | grep -q "^ROM: .*rom.hex"
           echo "$out" | grep -q "^Disk: .*DOS65_6502PC.IMG"
           echo "$out" | grep -q "^Boot image: .*pcdos65.s19"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.pkg.outputs.name }}
           path: ${{ steps.pkg.outputs.archive }}
@@ -118,11 +120,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: dist/*
           generate_release_notes: true
