@@ -39,7 +39,7 @@ jobs:
       # and source files byte-identical to Linux.
       - run: git config --global core.autocrlf false
         working-directory: .
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -67,7 +67,7 @@ jobs:
     steps:
       - run: git config --global core.autocrlf false
         working-directory: .
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
