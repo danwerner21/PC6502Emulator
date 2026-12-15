@@ -20,6 +20,7 @@ set -euo pipefail
 #     disk_image/pcdos65.s19
 #     disk_image/DOS65_6502PC.IMG
 #     QUICKSTART.md
+#     LICENSE
 #
 # Archive: <name>.zip when the binary ends in .exe, otherwise <name>.tar.gz.
 # Used by .github/workflows/ci.yml on both the Linux and Windows runners
@@ -45,7 +46,7 @@ mkdir -p "$PKG/config" "$PKG/disk_image"
 cp "$BIN" "$PKG/"
 cp "$CRATE_DIR/disk_image/rom.hex" "$CRATE_DIR/disk_image/pcdos65.s19" "$PKG/disk_image/"
 cp "$DISK_SRC" "$PKG/disk_image/"
-cp "$CRATE_DIR/QUICKSTART.md" "$PKG/"
+cp "$CRATE_DIR/QUICKSTART.md" "$REPO_DIR/LICENSE" "$PKG/"
 
 # In the source tree the disk image sits two folders above config/; in the
 # package it sits in disk_image/ with the ROM. Rewrite just that one key.

@@ -1,349 +1,201 @@
-# PC6502 Emulator — Quick Start
+# PC6502 Emulator: Quick Start
 
-## Prerequisites
+This guide covers running and configuring the emulator. For building it,
+the test suite and how it works inside, see
+[DEVELOPMENT.md](https://github.com/danwerner21/PC6502Emulator/blob/main/emulator/DEVELOPMENT.md).
 
-- **Rust toolchain** (edition 2021; any stable ≥ 1.56 works):
-  ```
-  rustup update stable
-  ```
-- No system libraries required beyond the Rust standard library.
-- `ca65`, `ld65`, `srec_cat` — only needed if you want to rebuild the firmware
-  from source. The firmware and DOS/65 sources live in the separate
-  `6x0x-DOS65` tree (`6502PC_firmware/`, outputs in `bin/6502PC/`).
-  Pre-built copies of `rom.hex` and `pcdos65.s19` are in `disk_image/`.
-- **On the `/mnt/fileserver` CIFS mount only**, one-time per host/checkout:
-  ```bash
-  bash emulator/scripts/ensure-local-cargo-target.sh
-  ```
-  Without this, `cargo run`/`build`/`test` can fail intermittently with
-  `Invalid argument (os error 22)`. See
-  [Troubleshooting](#troubleshooting) for why this step (still) can't be
-  automated away, and why it's a one-time thing rather than a per-session
-  export.
+## Starting the emulator
 
----
+**From a release download:** unpack it and run `emulator.exe` (Windows) or
+`./emulator` (Linux) in a terminal. You can start it from any folder; it
+finds `config/default.toml` next to the program.
 
-## Building
-
-```bash
-cd emulator/
-cargo build --release
-```
-
-Run in-place without installing:
-
-```bash
-cargo run --release              # finds config/default.toml by itself
-cargo run --release -- --video   # also serve the video card to a browser
-cargo run --release -- --help    # list all options
-```
-
-With no `--config`, the emulator looks for `config/default.toml` in the
-current directory, then beside the executable and up to three folders
-above it, so the release binary also works when run from anywhere.
-
-Command-line options (`--rom`, `--disk`, `--boot-image`, `--rom-bank
-base|video`, `--video`, `--video-addr ADDR`, `--debug`) override the
-`PC6502_*` environment variables, which override the config file.
-
----
-
-## ROM (`rom.hex`)
-
-The emulator needs an 8 KiB ROM image split into Base and VIDEO banks.
-The pre-built file lives at:
+**From source:** with the [Rust toolchain](https://rustup.rs/) installed:
 
 ```
-emulator/disk_image/rom.hex      ← copy of 6x0x-DOS65/bin/6502PC/rom.hex
+cd emulator
+cargo run --release
 ```
 
-The emulator finds the ROM two ways (in order):
+Add options after `--`, for example `cargo run --release -- --video`.
 
-1. `PC6502_ROM_HEX` environment variable
-2. `rom_hex = "..."` key in the config file passed via `--config`
+On startup the emulator prints a few status lines (config, ROM, disk, boot
+image, clock), then the board's monitor shows its banner and a line of CPU
+registers and waits for a command.
 
-If neither is set the ROM is blank (`$FF`-filled) — the CPU will fetch
-`$FFFF` as the reset vector and spin; no useful output results.
+## Booting DOS/65
 
----
+At the monitor, type **`B`** and press **Enter**. The board loads DOS/65 from
+the disk and shows the `A>` prompt. Try `DIR` to list the disk.
 
-## Disk Image (`disk.img`)
+## The serial console
 
-A raw flat binary disk image is required for the XT-IDE controller (M3+).
-The pre-built image lives at:
+Your terminal window is the PC6502's serial port.
+
+- Each key goes to the board as you press it.
+- **Ctrl-]** quits the emulator.
+- Ctrl-C and Ctrl-D are passed to DOS/65, which uses them.
+- The CPU runs in real time at the board's 2 MHz.
+
+You can also pipe a script of keystrokes into the emulator. Send them after
+the banner appears: like a real serial chip, the board discards anything that
+arrives before it has set up its serial port.
+
+## Video, keyboard, mouse and sound
+
+DOS/65 itself uses the serial console. Programs that draw on the video card,
+such as the games on the disk (`WYRMHOLD`, `VANGUARD`, `SKYWATCH` and
+others), need the browser viewer:
 
 ```
-emulator/disk_image/disk.img   (8,519,680 bytes, 16,640 sectors)
+emulator --video
 ```
 
-Point the emulator at it via:
+Boot DOS/65 in the terminal as usual, start the program, and open
+**http://localhost:8090** in a browser.
 
-1. `PC6502_DISK_IMG` environment variable, or
-2. `disk_image = "disk_image/disk.img"` in the config file
+- **Keyboard:** click the picture and type. Keys go to the video console's
+  PS/2 keyboard, not the serial console.
+- **Mouse:** double-click the picture to capture the mouse; Esc releases it.
+- **Sound:** browsers only play audio after you click or press a key on the
+  page. The status bar shows "sound on" once it is running.
+- **Joysticks:** game controllers connected to the computer running the
+  browser become the sound card's two joysticks (stick or d-pad; buttons 1
+  and 2 are fire A and B). Some browsers only offer controllers to pages
+  from `localhost` or `https`, so use `localhost` when you can.
+- **Snapshot:** http://localhost:8090/frame returns the current screen as a
+  BMP image.
 
-Without a disk image the XT-IDE controller returns zeros for every sector
-read. The emulator starts and the Base ROM reaches Supermon, but `B` (IDE
-boot) hangs waiting for a real sector.
+By default the viewer accepts connections from other machines on your
+network: browse to this computer's name or IP address, port 8090
+(`127.0.0.1` and `0.0.0.0` only work on this computer itself). To allow only
+this computer, use `--video-addr 127.0.0.1:8090`.
 
----
+### Running DOS/65 on the video screen
 
-## Running
+`--rom-bank video` starts the board from its video ROM bank. It boots
+DOS/65 without waiting for `B`, and DOS/65 then uses the video card's screen
+and the PS/2 keyboard as its console; the serial console goes quiet after
+the banner. Use it with `--video`:
 
-**Minimal — Base ROM only, reach Supermon prompt:**
-
-```bash
-PC6502_ROM_HEX=disk_image/rom.hex \
-  cargo run --release -- --config config/default.toml
+```
+emulator --video --rom-bank video
 ```
 
-Serial output appears on stdout. The Base ROM prints the Supermon banner
-and prompt `>` then blocks on ACIA RX input; type commands via stdin
-(piped or interactive — the emulator polls `$EF85` RDRF).
+## Disk and ROM images
 
-When stdin is a real terminal, the emulator puts it in raw mode and feeds
-each keypress to ACIA RX immediately — no Enter needed. **Ctrl-] exits**
-the emulator. Ctrl-C and Ctrl-D go to the guest as ordinary bytes (DOS/65
-uses them), since raw mode disables the terminal's own signal keys.
-The CPU runs at `cpu_hz` (default 2 MHz, the real board's clock) in real time.
-When piping input, send it after the boot banner/prompt has appeared —
-bytes that arrive before the ROM's own serial init (`SERIALINIT`) completes
-are cleared by its ACIA reset, same as a real UART would drop bytes that
-arrive before it's initialized.
+The emulator uses three files, all in `disk_image/` in a release download:
 
-**Full boot — VIDEO ROM + disk, reach DOS/65 `A>` prompt:**
+| File               | What it is |
+|--------------------|------------|
+| `rom.hex`          | The board's 8 KiB boot ROM, including the monitor |
+| `pcdos65.s19`      | DOS/65 and its drivers, as the real machine writes to the disk's boot area |
+| `DOS65_6502PC.IMG` | The disk image: drive `A:` with DOS/65's files and programs |
 
-```bash
-PC6502_ROM_HEX=disk_image/rom.hex \
-PC6502_DISK_IMG=disk_image/disk.img \
-  cargo run --release -- --config my.toml
-```
+The emulator copies `pcdos65.s19` into the disk's boot area in memory each
+time it starts, as the real machine's boot-writer does. The image file itself
+is not changed by this. The startup line `Boot image:` confirms it was
+loaded. Keep `pcdos65.s19` set: the boot areas of the `.IMG` files hold an
+older driver that lacks the video console and keyboard functions.
 
-where `my.toml` sets `rom_bank = "video"` (see §Configuration below).
-The VIDEO ROM runs the IDE loader automatically; after ~1–2 seconds the
-DOS/65 banner and `A>` appear on stdout.
+**Disk writes are saved.** Changes DOS/65 makes to the disk go straight into
+the image file, as on a real drive. Keep a copy of the original image, or set
+`disk_write_back = false` to keep changes in memory only.
 
-**Video card output (e.g. WYRMHOLD):**
+**Newer images** are built in the
+[6x0x-DOS65 repository](https://github.com/danwerner21/6x0x-DOS65), in
+[`bin/6502PC/`](https://github.com/danwerner21/6x0x-DOS65/tree/main/bin/6502PC).
+Replace all three files together so the drivers match the programs on the
+disk.
 
-DOS/65 and Supermon always run over the ACIA/serial console (`rom_bank =
-"base"`) — that's the correct, unchanged path. The memory-mapped video
-card (physical pages `$F8`-`$FF`) is a separate, additive output used only
-by applications that drive it directly; it has nothing to do with the
-`rom_bank = "video"` boot-ROM bank above despite the similar name (that
-bank selects `CONSOLE=$13`, which routes DOS/65's *own* text through the
-video driver instead of ACIA and stops serial output after the banner —
-not what you want for this).
+## Options
 
-```bash
-scripts/run-console-video.sh            # defaults to config/default.toml
-```
-
-This starts the console (this terminal, same as the minimal example above)
-and a web viewer of the video card as one on-demand session — nothing is
-left running once you exit (Ctrl-]). At the base ROM's Supermon
-prompt (blocks silently on input — it does not print a spontaneous `>`),
-type `G FB9A` to invoke the same 60-sector IDE loader the VIDEO ROM bank
-runs automatically (`6x0x-DOS65/6502PC_firmware/6502PCbios.lst` — this
-address is specific to the current `PC6502BIOS`-defined base-bank build;
-re-derive it from a fresh `.lst` if the ROM is ever reassembled). This
-reaches `A>` the same as the VIDEO ROM path above, but keeps `CONSOLE=$04`
-(ACIA) the whole time. Then run `WYRMHOLD` and open the printed URL
-(binds `0.0.0.0:8090` by default, `video_addr` in the config) in a
-browser to see it render live. From a remote machine, browse to this
-host's actual IP/hostname, not `127.0.0.1`/`0.0.0.0` -- those only resolve
-on the host itself. `GET /frame` returns a single BMP snapshot for
-non-interactive checks. Change the bind address with `video_addr` in your
-config or the `PC6502_VIDEO_ADDR` env var.
-
-Keyboard and mouse: click the browser canvas and type; keys go to the
-Multi-I/O card's PS/2 keyboard port (the video console's keyboard), not to
-the serial console. Double-click the canvas to capture the mouse for the
-PS/2 mouse port (Esc releases it). Set `PC6502_KBD_TRACE=1` to log every
-scancode the emulator receives from the browser.
-
-Sound and joysticks: the browser plays the ISA sound card (AY-3-8910 at
-`$E230`, `sound_io_base`). Browsers only start audio after a click or key
-press on the page, so click once; the status bar shows "sound on". Game
-controllers plugged into the browser's machine become the card's two
-joysticks (stick or d-pad, buttons 1 and 2 = fire A and B). Some browsers
-only expose controllers to pages served over https or from localhost.
-
-Boot image: applications call the banked driver through FARCALL, whose
-dispatcher at task 1 `$C000` routes each function number. That driver is
-part of the boot region (LBA 0-59), which the real machine gets by
-loading `pcdos65.s19` and running the ROM's WBOOT. The `.IMG` files'
-boot regions hold an older driver build that lacks the video console and
-keyboard functions (wyrmhold's FC_CHRIN, LOCATE, COLOR...), so
-`config/default.toml` sets `boot_image` to `disk_image/pcdos65.s19`, which
-the emulator puts into the boot region in memory at startup (the image file
-is untouched). The startup line `Boot image:` confirms it.
-
----
+| Option | What it does |
+|--------|--------------|
+| `-c`, `--config <file>` | Use this config file instead of `config/default.toml` |
+| `--rom <file>` | ROM file (overrides `rom_hex`) |
+| `--disk <file>` | Disk image (overrides `disk_image`) |
+| `--boot-image <file>` | Boot image (overrides `boot_image`) |
+| `--rom-bank base\|video` | ROM bank at power-on (overrides `rom_bank`) |
+| `--video` | Start the browser viewer |
+| `--video-addr <addr>` | Viewer address, such as `127.0.0.1:8090`; also turns on `--video` |
+| `--debug` | Print diagnostic heartbeat lines |
+| `-h`, `--help` | List the options |
+| `-V`, `--version` | Print the version |
 
 ## Configuration
 
-Copy `config/default.toml` and edit as needed:
+Settings come from four places. Each overrides the one before it:
 
-| Key | Default | When to change |
-|---|---|---|
-| `rom_bank` | `"base"` | Set `"video"` for unattended DOS/65 boot (M3+) |
-| `cpu_subtype` | `"cmos65c02"` | Informational; the CPU core is always a 65C02 |
-| `cpu_hz` | `2_000_000` | Real-time CPU clock the emulator paces to (also the sound PSG clock); `0` = unthrottled |
-| `boot_image` | *(unset; default.toml sets it)* | S-record boot image put into LBA 0-59 at startup, like WBOOT (or `PC6502_BOOT_IMAGE`) |
-| `sound_io_base` | `0x230` | ISA I/O port of the sound card (its SW2 setting); CPU address `$E000` + port |
-| `disk_write_back` | `true` | `false` keeps DOS/65 disk writes in memory only (lost on exit) |
-| `isa_ram_writes_visible` | `false` | `true` if on-board RAM writes reach the ISA bus (video-card snoop) |
-| `printer_output` | *(unset)* | File the Multi-I/O printer port appends to (or `PC6502_PRINTER`) |
-| `rtc_policy` | `"host"` | `"fixed"` + `rtc_epoch` for reproducible test epochs |
-| `open_bus.value` | `0xEA` | `0xFF` is the other common candidate; never `0x00` |
-| `disk_image` | *(unset)* | Path to the disk image (or `PC6502_DISK_IMG` / `--disk`) |
-| `rom_hex` | *(unset)* | Path to `rom.hex` (or `PC6502_ROM_HEX` / `--rom`) |
-| `video_addr` | `"0.0.0.0:8090"` | HTTP/WS bind address for `--video` (or `PC6502_VIDEO_ADDR`); remote viewers must browse to this host's real IP/hostname, not `127.0.0.1` |
+1. Built-in defaults
+2. The config file
+3. Environment variables
+4. Command-line options
 
-Pass your config with `--config path/to/my.toml`. Keys absent from the
-file fall back to compiled defaults.
+Without `--config`, the emulator looks for `config/default.toml` in the
+current folder, then next to the program and up to three folders above it.
+To change settings, copy `config/default.toml`, edit the copy and pass it
+with `--config`. Every key is explained in the file; keys you leave out use
+the built-in defaults.
 
-File paths in a config file (`rom_hex`, `disk_image`, `boot_image`,
-`printer_output`) are relative to **the config file's folder**, not the
-current directory — `config/default.toml` uses `../disk_image/rom.hex`.
-Paths given on the command line or in `PC6502_*` variables are relative to
-the current directory as usual.
+**Paths in a config file are relative to the folder the config file is in,**
+not the current folder. That is why `config/default.toml` says
+`../disk_image/rom.hex`. Paths on the command line and in environment
+variables are relative to the current folder.
 
----
+The settings most people change:
 
-## Running the Gate Tests
+| Key | Default | What it does |
+|-----|---------|--------------|
+| `rom_hex` | — | ROM file |
+| `disk_image` | — | Disk image file. Without one, every disk read returns zeros and `B` fails |
+| `boot_image` | — | S-record copied into the disk's boot area at startup |
+| `disk_write_back` | `true` | `false` keeps DOS/65's disk writes in memory only; they are lost on exit |
+| `rom_bank` | `"base"` | `"video"` boots DOS/65 automatically onto the video screen |
+| `cpu_hz` | `2_000_000` | CPU speed in Hz; it also sets the sound card's pitch. `0` runs as fast as possible |
+| `video_addr` | `"0.0.0.0:8090"` | Address of the browser viewer |
+| `printer_output` | — | File that printer output is appended to. Unset means no printer |
+| `rtc_policy` | `"host"` | `"host"` follows this computer's clock; `"fixed"` or `"epoch"` use `rtc_epoch` |
+| `sound_io_base` | `0x230` | Sound card I/O port (its SW2 switch setting) |
 
-```bash
-cd emulator/
-cargo test
-```
+The rest of the keys describe board details that are not settled yet, such
+as the open-bus value and MMU power-on contents. Leave them as they are
+unless you are matching a specific board.
 
-- The gate tests load `disk_image/rom.hex` from the crate (set
-  `PC6502_ROM_HEX` to use another). They fail, naming the path, if it
-  is missing.
-- **M3, M4, M5** integration tests using real artifacts need the disk
-  image:
-  ```bash
-  PC6502_DISK_IMG=disk_image/disk.img cargo test
-  ```
-- **M4 real-boot test** (`m4_real_boot_far_call_and_sim_init`) runs the
-  full VIDEO ROM → 60-sector load → DOS/65 cold boot path. Expect ~60–90
-  seconds on a 2 GHz host.
-- **`m5_com_load`** runs with the stock `disk.img` (24 `.COM` files
-  present); a `.COM` must be named in the test or passed via env var.
-- Worktree builds: `disk_image/` exists only in the main checkout. Set
-  `PC6502_DISK_IMG` to an absolute path when running from a worktree.
+Environment variables:
 
----
-
-## Known Quirks
-
-**DOS/65 serial output goes through the banked dispatcher.**  
-Output from DOS/65 (not the ROM) reaches the ACIA via far-call `$FFF0`
-→ task-1 dispatcher `$C000`. The emulator must correctly preserve the
-task-1 driver copy at physical `$10000–$115B0` across far calls. If the
-ACIA shows ROM banner text but nothing after `A>`, check that the task-1
-copy succeeded (physical `$10000` non-zero) and that the `CONSOLE` byte
-at zero-page `$3A` is `$04` (serial output function base).
-
-**`pcdos65.s19` is a provisioning reference, not a test input.**  
-The S-record and `disk.img` may come from different build runs. The
-S-record documents the intended staging layout (loader at $0800, kernel
-at $1000–$3070, driver at $4000–$55B0); `disk.img` is the authoritative
-runtime artifact. Do not assume they are byte-for-byte consistent.
-
-**CP/M directory starts at LBA 256 (0x0100), not LBA 60.**  
-LBAs 0–59 are the boot area. LBAs 60–255 are the tail of the reserved
-system tracks ($E5-filled). The actual directory with 29 files is at
-LBA 256. Tools that scan from LBA 0 for CP/M signatures will miss it.
-
-**Drive B exceeds the committed disk image.**  
-`disk.img` covers drive A only (16,640 sectors). Drive B (LBAs
-$4100–$81FF) is beyond the image end. In-memory writes auto-extend but
-are not persisted. Full drive-B testing requires a larger image.
-
----
+| Variable | Same as |
+|----------|---------|
+| `PC6502_ROM_HEX` | `rom_hex` |
+| `PC6502_DISK_IMG` | `disk_image` |
+| `PC6502_BOOT_IMAGE` | `boot_image` |
+| `PC6502_VIDEO_ADDR` | `video_addr` |
+| `PC6502_PRINTER` | `printer_output` |
+| `PC6502_KBD_TRACE` | Set to `1` to print every keyboard scancode received from the browser |
 
 ## Troubleshooting
 
-The emulator always prints four lines to stderr on startup — config path,
-ROM (path + bank, or a blank-ROM warning), disk (path + sector count, or
-"none"), and the reset vector fetched from ROM. Check these first; they
-catch most misconfiguration before it looks like a hang.
+Start with the status lines the emulator prints when it starts. They show
+which config file, ROM, disk and boot image it loaded.
 
-**"Nothing appears on stdout."**  
-Check stderr for the `ROM: blank ($FF-filled)` warning. That means
-`PC6502_ROM_HEX` is unset and the config has no `rom_hex` key, so the CPU
-is executing an all-`$FF` ROM and will never produce output. Confirm
-`PC6502_ROM_HEX` is set and the path is correct relative to the current
-working directory (`emulator/` when using `cargo run`).
+**Nothing appears at all.** Look for `ROM: blank ($FF-filled)`. It means no
+ROM was found: check `rom_hex` in your config, and remember that paths in a
+config file are relative to the config file's folder.
 
-**"Emulator hangs after the banner."**  
-Likely waiting on the disk. Check the `Disk:` startup line on stderr —
-if it says "none", confirm `PC6502_DISK_IMG` is set and `disk.img`
-exists at that path.
+**`B` does nothing, or the emulator stops after the banner.** Look at the
+`Disk:` line. If it says `none`, the disk image was not found.
 
-**"No output at all, not even the ROM banner."**  
-Run with `--debug` and watch the heartbeat lines on stderr: if `PC` is
-stuck near `$FFFF` (or never advances), the ROM is blank; if `PC` cycles
-through the same small range of addresses, the CPU is looping (e.g.
-waiting on a peripheral that never responds).
+**DOS/65 starts but programs fail or crash.** Check the `Boot image:` line,
+and make sure `pcdos65.s19` and the disk image come from the same build.
 
-```bash
-PC6502_ROM_HEX=disk_image/rom.hex \
-  cargo run --release -- --config config/default.toml --debug
-```
+**Still stuck.** Run with `--debug`. The heartbeat lines show where the CPU
+is. A program counter stuck near `$FFFF` means the ROM is blank. A counter
+going round the same few addresses means the program is waiting for a device
+that never answers.
 
-**"DOS/65 output stops after the banner."**  
-See Known Quirks above: the zero-page `$3A` dispatch byte must be `$04`,
-and the task-1 driver copy at physical `$10000` must be non-zero.
+**The browser viewer won't open.** Check the `Video:` line. If the address is
+in use, the emulator says so and runs without the viewer; pick another port
+with `--video-addr`. From another machine, use this computer's real name or
+IP address.
 
-**`cargo run`/a freshly-built binary fails with `error: could not
-execute process ... (never executed)` / `Invalid argument (os error
-22)`.**  
-This is a CIFS quirk on the `/mnt/fileserver` mount
-(`cache=strict,actimeo=1`), not a bug in the emulator, and not a
-regression — it reproduces from a clean, unmodified checkout on
-lasever04. It shows up as a transient `EINVAL` when a process opens a
-binary shortly after cargo last wrote to the `target/` directory
-(building or just re-checking freshness); a `cp` of a freshly-written
-binary can hit the same `EINVAL`. **It is flaky, not deterministic** —
-in testing, the exact same command/binary pair flipped between failing
-and succeeding across repeated attempts, including after the build had
-gone stale for tens of seconds and after a `sync`. Do not trust a
-single success or failure as conclusive, and do not rely on a fixed
-delay or a `cargo build` / direct-exec split as "the fix" — both were
-observed to still fail intermittently.
-
-**Default fix: `target-dir` is redirected to local (non-CIFS) disk
-automatically**, via a generated `.cargo/config.toml` (see
-Prerequisites above) — no environment variable to export, and nothing
-to remember each session. Run once per host/checkout:
-
-```bash
-bash emulator/scripts/ensure-local-cargo-target.sh
-```
-
-This writes `emulator/.cargo/config.toml` with `build.target-dir`
-pointing at `${XDG_CACHE_HOME:-$HOME/.cache}/pc6502-emulator/cargo-target-<hash>`,
-where `<hash>` is derived from the crate's own absolute path so each
-git worktree under `worktrees/` gets its own target-dir instead of
-contending for one shared build lock. `$HOME` on lasever04 is local
-ext4, not CIFS, so the compiled binary's exec never touches the CIFS
-client's write-back/cache path. Confirmed reliable across repeated
-forced rebuilds in testing (0 `EINVAL` failures after the CIFS-only
-default had already reproduced the failure). Source files are still
-read from `/mnt/fileserver` — only compiled artifacts move — so this
-doesn't require relocating the checkout. The `cargo test` gate suite
-(M1–M6) uses the same target-dir and was run repeatedly with no
-regressions.
-
-Why a one-time script run and not a fully zero-touch default: Cargo's
-`.cargo/config.toml` does not expand `~` or `${VAR}` in path values
-(verified directly against the cargo version installed here), so no
-single path committed to version control can be correct for every
-user/host — it would either be wrong for a different user or, if
-shared, permission-hostile. The generated config file is git-ignored
-(`emulator/.gitignore`) for the same reason. If `cargo run` ever fails
-with this error again, re-run the script above (idempotent, safe to
-re-run) and confirm `emulator/.cargo/config.toml` exists and points at
-a writable path.
+**No sound.** Click the page once. Browsers block audio until you do.

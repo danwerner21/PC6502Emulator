@@ -278,7 +278,7 @@ impl Config {
             None => Config::default(),
         };
 
-        // Env vars override the config file (see QUICKSTART.md ROM/Disk sections).
+        // Env vars override the config file (see QUICKSTART.md "Configuration").
         // Their paths are used as given, i.e. relative to the current directory.
         if let Ok(v) = std::env::var("PC6502_ROM_HEX") {
             cfg.rom_hex = Some(v);

@@ -122,8 +122,17 @@ Add options after `--`, for example `cargo run --release -- --video`.
 
 - [emulator/QUICKSTART.md](emulator/QUICKSTART.md): running and configuring the
   emulator in detail, plus troubleshooting
+- [emulator/DEVELOPMENT.md](emulator/DEVELOPMENT.md): building, tests, CI and
+  releases, and implementation notes
 - Programmer's references for the expansion cards:
   [Video](Video_PROGRAMMERS_REFERENCE.md),
   [Sound](Sound_PROGRAMMERS_REFERENCE.md),
   [Multi-I/O](Multiio_PROGRAMMERS_REFERENCE.md)
 - [specifications/](specifications/): hardware and memory-map notes
+
+## License
+
+The emulator is released under the [MIT License](LICENSE). The ROM and
+DOS/65 images it ships with come from the
+[6x0x-DOS65 repository](https://github.com/danwerner21/6x0x-DOS65) and are
+covered by that project's terms.

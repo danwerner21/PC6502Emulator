@@ -19,24 +19,23 @@ set -euo pipefail
 # DOS/65 and the monitor stay on serial by design; the video card is a
 # separate, additive output path used only by applications that drive it
 # directly, e.g. WYRMHOLD). At the Supermon prompt (blocks silently on
-# input, no spontaneous '>'), type "G FB9A" to run the IDE boot loader and
-# reach DOS/65's A> prompt (see QUICKSTART.md's Video section for why, and
-# for the known title-screen keyboard-input limitation). Then run WYRMHOLD;
-# its direct-VRAM rendering goes straight to the video card and will appear
-# at the URL printed below.
+# input, no spontaneous '>'), type "B" to run the IDE boot loader and
+# reach DOS/65's A> prompt (see QUICKSTART.md's video section). Then run
+# WYRMHOLD; its direct-VRAM rendering goes straight to the video card and
+# will appear at the URL printed below.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CRATE_DIR="$(dirname "$SCRIPT_DIR")"
 CONFIG_FILE="${1:-$CRATE_DIR/config/default.toml}"
 
 # Reliable non-CIFS build target-dir (see scripts/ensure-local-cargo-target.sh
-# and QUICKSTART.md Troubleshooting) -- safe/cheap to re-run every launch.
+# and DEVELOPMENT.md "Building on a CIFS share") -- safe/cheap to re-run every launch.
 bash "$SCRIPT_DIR/ensure-local-cargo-target.sh" >/dev/null
 
 cd "$CRATE_DIR"
 echo "Config: $CONFIG_FILE"
 echo "Video will be served per that config's video_addr (default 0.0.0.0:8090 -- browse to this host's real IP/hostname, not 127.0.0.1, from a remote machine)."
-echo "Console is this terminal: at the Supermon prompt type 'G FB9A' to reach A>, then run WYRMHOLD."
+echo "Console is this terminal: at the Supermon prompt type 'B' to reach A>, then run WYRMHOLD."
 echo "Ctrl-] exits the whole session (console + video). Ctrl-C/Ctrl-D go to DOS/65."
 echo
 

@@ -5,7 +5,7 @@ set -euo pipefail
 # emulator/.cargo/config.toml. Required because /mnt/fileserver is a CIFS mount
 # (cache=strict,actimeo=1) where exec'ing a binary shortly after cargo writes
 # it can transiently fail with EINVAL ("Invalid argument (os error 22)") — see
-# QUICKSTART.md's Troubleshooting section (bd: mc-e70, mc-73k).
+# DEVELOPMENT.md's "Building on a CIFS share" section (bd: mc-e70, mc-73k).
 #
 # Cargo config.toml does not expand `~` or `${VAR}` in path values (verified
 # against cargo 1.96.1), so a single committed config can't hold a path that's
