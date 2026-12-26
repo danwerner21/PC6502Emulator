@@ -59,12 +59,27 @@ runs and `v*` tags:
 2. **Package:** release builds for `linux-x86_64` and `windows-x86_64`,
    assembled by `scripts/package-release.sh`. Each package is started from
    outside its own folder, to check that it finds its config, ROM, disk and
-   boot image. The archives are kept as workflow artifacts.
+   boot image. On Windows it also checks that the exe has its embedded
+   resources and that the shortcut script makes working shortcuts. The
+   archives are kept as workflow artifacts.
 3. **Release:** for a `v*` tag only, a GitHub Release with both archives.
 
 The Windows build links the C runtime statically, so users don't need the
 Visual C++ Redistributable. `--locked` means `Cargo.lock` must be up to date
 before pushing.
+
+### Windows icon and shortcuts
+
+- `assets/pc6502.ico` is the program icon (16 to 256 px). It is drawn by
+  `assets/make-icon.py` (needs Pillow): edit the script and run
+  `python3 make-icon.py pc6502.ico preview.png` in `assets/` to change it.
+- `build.rs` embeds the icon and version details (product name, copyright)
+  into `emulator.exe` with the `winresource` crate. It only does this when
+  building on Windows, because it needs the Windows SDK's resource compiler;
+  Linux builds and cross-checks from Linux skip it.
+- `windows/Create Desktop Shortcuts.cmd` runs `windows/create-shortcuts.ps1`,
+  which makes the two desktop shortcuts. The package script puts the `.cmd`
+  in the package root and the `.ps1` in `tools/`, converting both to CRLF.
 
 `package-release.sh` builds this layout, which the default-config search
 relies on:
@@ -75,6 +90,7 @@ pc6502-emulator-<version>-<os>/
   config/default.toml      disk_image rewritten to ../disk_image/DOS65_6502PC.IMG
   disk_image/rom.hex, pcdos65.s19, DOS65_6502PC.IMG
   QUICKSTART.md, LICENSE
+  Create Desktop Shortcuts.cmd, tools/create-shortcuts.ps1     (Windows only)
 ```
 
 To release, tag the commit (`v1.2.3`) and push the tag. The tag must point

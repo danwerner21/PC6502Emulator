@@ -10,6 +10,12 @@ the test suite and how it works inside, see
 `./emulator` (Linux) in a terminal. You can start it from any folder; it
 finds `config/default.toml` next to the program.
 
+On Windows you can also double-click `emulator.exe`, or double-click
+`Create Desktop Shortcuts.cmd` once to put two shortcuts on your desktop:
+**PC6502 Emulator** (the serial console) and **PC6502 Emulator (Video)**
+(the console plus the browser viewer, using `--browser`). The shortcuts
+point at the unpacked folder; run the script again if you move it.
+
 **From source:** with the [Rust toolchain](https://rustup.rs/) installed:
 
 ```
@@ -48,11 +54,12 @@ such as the games on the disk (`WYRMHOLD`, `VANGUARD`, `SKYWATCH` and
 others), need the browser viewer:
 
 ```
-emulator --video
+emulator --browser
 ```
 
-Boot DOS/65 in the terminal as usual, start the program, and open
-**http://localhost:8090** in a browser.
+This starts the viewer and opens **http://localhost:8090** in your default
+browser. Boot DOS/65 in the terminal as usual and start the program.
+`--video` starts the viewer without opening a browser.
 
 - **Keyboard:** click the picture and type. Keys go to the video console's
   PS/2 keyboard, not the serial console.
@@ -119,6 +126,7 @@ disk.
 | `--rom-bank base\|video` | ROM bank at power-on (overrides `rom_bank`) |
 | `--video` | Start the browser viewer |
 | `--video-addr <addr>` | Viewer address, such as `127.0.0.1:8090`; also turns on `--video` |
+| `--browser` | Start the viewer and open it in the default browser |
 | `--debug` | Print diagnostic heartbeat lines |
 | `-h`, `--help` | List the options |
 | `-V`, `--version` | Print the version |

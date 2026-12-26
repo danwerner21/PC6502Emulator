@@ -30,9 +30,10 @@ Nothing else needs to be installed.
 ## Quick start
 
 1. Unpack the download anywhere.
-2. Start the emulator from a terminal:
-   - Windows: `emulator.exe`
-   - Linux: `./emulator`
+2. Start the emulator:
+   - Windows: double-click `emulator.exe`. To get desktop icons, double-click
+     **`Create Desktop Shortcuts.cmd`** once (see below).
+   - Linux: run `./emulator` in a terminal.
 3. The monitor banner and a line of CPU registers appear. Type **`B`** and
    press **Enter** to boot DOS/65 from the disk.
 4. At the `A>` prompt, try `DIR`.
@@ -42,16 +43,32 @@ Your terminal is the PC6502's serial console. Changes DOS/65 makes to the disk
 are saved to `disk_image/DOS65_6502PC.IMG`, the same as on a real drive.
 Keep a copy of the original if you want to go back to it.
 
+### Windows desktop shortcuts
+
+Double-click `Create Desktop Shortcuts.cmd` in the unpacked folder. It puts
+two shortcuts on your desktop:
+
+- **PC6502 Emulator:** the serial console in a terminal window.
+- **PC6502 Emulator (Video):** the same, plus the video, keyboard and sound
+  viewer opened in your browser.
+
+The shortcuts point at the folder you unpacked, so keep it where it is, or
+run the script again after moving it. The first time you run the script or
+`emulator.exe`, Windows may ask you to confirm running a file downloaded from
+the internet. On the blue SmartScreen screen, choose **More info**, then
+**Run anyway**.
+
 ### Video, keyboard and sound
 
 Programs that use the video card, such as the games on the disk, need the
 browser viewer:
 
 ```
-emulator --video
+emulator --browser
 ```
 
-Open **http://localhost:8090** in a browser.
+This starts the viewer and opens **http://localhost:8090** in your browser.
+(`--video` starts the viewer without opening the browser.)
 
 - **Keyboard:** click the picture and type. Keys go to the video console's
   PS/2 keyboard, not the serial console.
@@ -98,6 +115,7 @@ Run `emulator --help` for the full list.
 | `--rom-bank video` | Start from the ROM's video bank: boots DOS/65 without typing `B`, with DOS/65 on the video card's screen instead of the serial console (use with `--video`) |
 | `--video` | Start the browser viewer for video, keyboard and sound |
 | `--video-addr <addr>` | Viewer address, such as `127.0.0.1:8090` (also turns on `--video`) |
+| `--browser` | Start the viewer and open it in your default browser |
 | `--debug` | Print diagnostic heartbeat lines |
 
 The other settings are in `config/default.toml`, each with a comment. They

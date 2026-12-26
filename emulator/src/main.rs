@@ -14,7 +14,8 @@ Options:
       --rom-bank <BANK>    Power-on ROM bank: base or video (overrides rom_bank)
       --video              Serve the video card, keyboard and sound to a web browser
       --video-addr <ADDR>  Address for the web viewer, e.g. 127.0.0.1:8090 (implies --video)
-      --debug              Print heartbeat diagnostics to stderr
+      --browser            Open the web viewer in your default browser (implies --video)
+      --debug             Print heartbeat diagnostics to stderr
   -h, --help               Print this help
   -V, --version            Print the version
 
@@ -33,6 +34,7 @@ struct Cli {
     rom_bank: Option<RomBank>,
     video: bool,
     video_addr: Option<String>,
+    browser: bool,
     debug: bool,
 }
 
@@ -77,11 +79,52 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Cli, String> {
                 cli.video_addr = Some(value(&mut args)?);
                 cli.video = true;
             }
+            "--browser" if inline.is_none() => {
+                cli.browser = true;
+                cli.video = true;
+            }
             "--debug" if inline.is_none() => cli.debug = true,
             _ => return Err(format!("unrecognized argument '{arg}'")),
         }
     }
     Ok(cli)
+}
+
+/// The URL a browser on this machine should open for the viewer bound at
+/// `addr`. A wildcard bind address (0.0.0.0 or ::) isn't something to browse
+/// to, so it becomes `localhost`, which also lets browsers offer joysticks.
+fn local_url(addr: &str) -> String {
+    match addr.parse::<std::net::SocketAddr>() {
+        Ok(sa) if sa.ip().is_unspecified() => format!("http://localhost:{}/", sa.port()),
+        Ok(std::net::SocketAddr::V6(sa)) => format!("http://[{}]:{}/", sa.ip(), sa.port()),
+        _ => format!("http://{addr}/"),
+    }
+}
+
+/// Open `url` in the default browser without waiting for it. Failure only
+/// prints a message: the emulator itself still runs.
+fn open_in_browser(url: &str) {
+    use std::process::{Command, Stdio};
+    let mut cmd = if cfg!(windows) {
+        // `start` is a cmd built-in; the empty argument is the window title.
+        let mut c = Command::new("cmd");
+        c.args(["/C", "start", "", url]);
+        c
+    } else if cfg!(target_os = "macos") {
+        let mut c = Command::new("open");
+        c.arg(url);
+        c
+    } else {
+        let mut c = Command::new("xdg-open");
+        c.arg(url);
+        c
+    };
+    // Keep the helper's own output off the emulator's console.
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    match cmd.spawn() {
+        Ok(_) => eprintln!("Video: opening {url} in your browser"),
+        Err(e) => eprintln!("Video: could not open a browser ({e}); browse to {url}"),
+    }
 }
 
 fn main() {
@@ -123,6 +166,9 @@ fn main() {
         match emulator::video_server::spawn(&video_addr, shared.clone(), audio.clone(), input_tx) {
             Ok(_) => {
                 eprintln!("Video: serving http://{video_addr}/  (frame: /frame, ws: /ws)");
+                if cli.browser {
+                    open_in_browser(&local_url(&video_addr));
+                }
                 machine.run_with_video(shared, audio, input_rx);
             }
             Err(e) => {
@@ -162,6 +208,22 @@ mod tests {
         let c = parse(&["--video-addr", "127.0.0.1:9000"]).unwrap();
         assert!(c.video);
         assert_eq!(c.video_addr.as_deref(), Some("127.0.0.1:9000"));
+    }
+
+    #[test]
+    fn browser_implies_video() {
+        let c = parse(&["--browser"]).unwrap();
+        assert!(c.browser && c.video);
+        assert!(parse(&["--browser=x"]).is_err());
+    }
+
+    #[test]
+    fn local_url_for_bind_addresses() {
+        assert_eq!(local_url("0.0.0.0:8090"), "http://localhost:8090/");
+        assert_eq!(local_url("[::]:9000"), "http://localhost:9000/");
+        assert_eq!(local_url("127.0.0.1:8090"), "http://127.0.0.1:8090/");
+        assert_eq!(local_url("[::1]:8090"), "http://[::1]:8090/");
+        assert_eq!(local_url("myhost:8090"), "http://myhost:8090/");
     }
 
     #[test]

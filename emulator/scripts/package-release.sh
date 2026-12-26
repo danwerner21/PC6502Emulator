@@ -21,6 +21,7 @@ set -euo pipefail
 #     disk_image/DOS65_6502PC.IMG
 #     QUICKSTART.md
 #     LICENSE
+#     Create Desktop Shortcuts.cmd   Windows only, with tools/create-shortcuts.ps1
 #
 # Archive: <name>.zip when the binary ends in .exe, otherwise <name>.tar.gz.
 # Used by .github/workflows/ci.yml on both the Linux and Windows runners
@@ -47,6 +48,16 @@ cp "$BIN" "$PKG/"
 cp "$CRATE_DIR/disk_image/rom.hex" "$CRATE_DIR/disk_image/pcdos65.s19" "$PKG/disk_image/"
 cp "$DISK_SRC" "$PKG/disk_image/"
 cp "$CRATE_DIR/QUICKSTART.md" "$REPO_DIR/LICENSE" "$PKG/"
+
+# Windows only: the desktop-shortcut script. Batch files need CRLF line
+# endings to run reliably, and CI checks the repo out with LF.
+case "$BIN" in
+    *.exe)
+        mkdir -p "$PKG/tools"
+        sed 's/\r*$/\r/' "$CRATE_DIR/windows/Create Desktop Shortcuts.cmd" > "$PKG/Create Desktop Shortcuts.cmd"
+        sed 's/\r*$/\r/' "$CRATE_DIR/windows/create-shortcuts.ps1" > "$PKG/tools/create-shortcuts.ps1"
+        ;;
+esac
 
 # In the source tree the disk image sits two folders above config/; in the
 # package it sits in disk_image/ with the ROM. Rewrite just that one key.

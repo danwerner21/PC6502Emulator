@@ -106,6 +106,29 @@ jobs:
           echo "$out" | grep -q "^ROM: .*rom.hex"
           echo "$out" | grep -q "^Disk: .*DOS65_6502PC.IMG"
           echo "$out" | grep -q "^Boot image: .*pcdos65.s19"
+      - name: Check the Windows icon and desktop shortcuts
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: emulator/dist/${{ steps.pkg.outputs.name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # build.rs embeds the icon and version details together, so the
+          # version details show that the resource compiled into the exe.
+          $product = (Get-Item emulator.exe).VersionInfo.ProductName
+          if ($product -ne 'PC6502 Emulator') { throw "emulator.exe has no embedded resources (ProductName='$product')" }
+          # Run the packaged shortcut script into a scratch folder and read
+          # the shortcuts back.
+          $desk = Join-Path $env:RUNNER_TEMP 'desktop'
+          New-Item -ItemType Directory -Force $desk | Out-Null
+          & powershell -NoProfile -ExecutionPolicy Bypass -File tools\create-shortcuts.ps1 -Desktop $desk
+          if ($LASTEXITCODE -ne 0) { throw "create-shortcuts.ps1 failed" }
+          $exe = (Resolve-Path emulator.exe).Path
+          $shell = New-Object -ComObject WScript.Shell
+          foreach ($name in 'PC6502 Emulator', 'PC6502 Emulator (Video)') {
+            $lnk = $shell.CreateShortcut((Join-Path $desk "$name.lnk"))
+            "$name -> $($lnk.TargetPath) $($lnk.Arguments) [icon $($lnk.IconLocation)]"
+            if ($lnk.TargetPath -ne $exe) { throw "$name points at '$($lnk.TargetPath)', not '$exe'" }
+          }
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.pkg.outputs.name }}
