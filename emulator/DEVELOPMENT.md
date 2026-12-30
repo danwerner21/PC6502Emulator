@@ -37,18 +37,11 @@ cargo test
 - `tests/m1` to `tests/m8` are the milestone gate tests: serial, MMU, XT-IDE,
   DOS/65 boot, disk I/O, RTC and config, video core, and the video front end.
   They run the real ROM and disk image rather than synthetic fixtures.
-- The M4 and M5 tests boot DOS/65 all the way, and the wyrmhold tests run a
-  real program; each takes 15 to 20 seconds.
+- The M4 and M5 tests boot DOS/65 all the way; each takes 15 to 20 seconds.
 - `tests/config_load.rs` covers config parsing and path resolution, including
   a check that `config/default.toml` points at files that exist.
 - From a git worktree, `disk_image/` may be missing; set `PC6502_DISK_IMG`
   and `PC6502_ROM_HEX` to absolute paths.
-
-**Known failure:** `wyrmhold_settle_loop_completes_but_title_cannot_dismiss_pending_disk_img_fix`
-pins the stale-driver failure mode of `disk.img` (see
-[Boot image and driver versions](#boot-image-and-driver-versions)) and has
-failed since commit `f6ce078` changed the ROM it loads. CI skips it until it
-is updated.
 
 ## CI and releases
 

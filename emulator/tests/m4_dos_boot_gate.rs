@@ -331,7 +331,7 @@ fn m4_real_boot_far_call_and_sim_init() {
         String::from_utf8_lossy(machine.bus.acia().output())
     );
 
-    // mc-hpg: real firmware's Multi-I/O keyboard probe (bios_multi.asm KBD_PROBE)
+    // Real firmware's Multi-I/O keyboard probe (bios_multi.asm KBD_PROBE)
     // must complete cleanly. All three of its failure messages ("NOT FOUND",
     // "WRITE TIMEOUT", "READ TIMEOUT") contain "VT82C42"; the success message
     // ("KBD: INITIALIZED.") does not. A synthetic bus-poke test cannot catch a

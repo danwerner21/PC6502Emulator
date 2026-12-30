@@ -44,11 +44,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: emulator
-      # The skipped test pins a known stale-disk.img failure mode and has been
-      # failing since commit f6ce078; remove the --skip once it is updated.
-      - run: >
-          cargo test --locked --
-          --skip wyrmhold_settle_loop_completes_but_title_cannot_dismiss_pending_disk_img_fix
+      - run: cargo test --locked
 
   package:
     name: Package (${{ matrix.label }})

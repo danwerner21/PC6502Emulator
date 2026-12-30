@@ -278,7 +278,7 @@ impl Bus {
     }
 
     /// Deliver one raw PS/2 (set 2) byte from the host keyboard to the
-    /// Multi-I/O keyboard controller, as if the keyboard sent it (pe-ke69).
+    /// Multi-I/O keyboard controller, as if the keyboard sent it.
     /// The run loop feeds browser keystrokes through here; gate tests call
     /// it directly to drive the same $E3FE/$E3FF path firmware polls.
     pub fn push_scancode(&mut self, byte: u8) {

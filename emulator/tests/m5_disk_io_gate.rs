@@ -390,8 +390,8 @@ fn m5_dir_listing() {
 //
 // The stock disk image's CP/M directory is at LBA 0x0100 (256), not LBA 60:
 // it holds 29 active files, 24 of them .COM programs (see
-// plans/pc6502-emulator-milestones/artifact-verification.md, commit
-// f48cfbe). This test is no longer blocked on a populated disk image.
+// specifications/system-reference.md section 7.2). This test is no longer
+// blocked on a populated disk image.
 //
 // S19.COM (DOS65_OS/dos65_utilities/s19.asm) is a thin wrapper that copies a
 // 16-byte stub to $0400 and jumps there; the stub calls the ROM's

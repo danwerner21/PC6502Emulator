@@ -135,7 +135,7 @@ fn m2_initpages_and_map_roundtrip() {
 }
 
 // The tests below close gaps flagged in specifications/system-reference.md
-// (R0.7, R1.5, R1.6, R1.7) against this bead's own file list: `io_rom_always`
+// (R0.7, R1.5, R1.6, R1.7): `io_rom_always`
 // I/O/ROM decode precedence and the task-0 edit-alias compatibility option in
 // mmu.rs, plus the `$EFE6`/`$EFE7` control-register offsets left unimplemented
 // in the original M2 pass. They drive the bus directly (no ROM boot needed).

@@ -5,7 +5,7 @@ set -euo pipefail
 # emulator/.cargo/config.toml. Required because /mnt/fileserver is a CIFS mount
 # (cache=strict,actimeo=1) where exec'ing a binary shortly after cargo writes
 # it can transiently fail with EINVAL ("Invalid argument (os error 22)") — see
-# DEVELOPMENT.md's "Building on a CIFS share" section (bd: mc-e70, mc-73k).
+# DEVELOPMENT.md's "Building on a CIFS share" section.
 #
 # Cargo config.toml does not expand `~` or `${VAR}` in path values (verified
 # against cargo 1.96.1), so a single committed config can't hold a path that's
@@ -13,7 +13,7 @@ set -euo pipefail
 # and writes it to a git-ignored file instead. Safe to re-run.
 #
 # The target-dir is keyed by the crate's own absolute path so that each git
-# worktree (this repo keeps several under worktrees/) gets its own target-dir
+# worktree gets its own target-dir
 # instead of contending for one shared lock/build cache.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -109,11 +109,11 @@ fn multiio_selftest_wrong_port_is_not_armed() {
     );
 }
 
-// Regression guard for mc-hpg: with the default open_bus ($EA, bit1=1), real
+// Regression guard: with the default open_bus ($EA, bit1=1), real
 // firmware's KBD_PUTCMD busy-wait (bios_multi.asm:269-283, AND #$02/BEQ on
 // KBD_ST bit1) polled raw open_bus and always saw "busy", timing out before
 // ever writing $AA — producing "KBD: VT82C42 WRITE TIMEOUT." on every real
-// boot even though the mc-zrr offset fix was correct. $E3FF bit1 must read
+// boot even though the self-test register offset was correct. $E3FF bit1 must read
 // clear regardless of open_bus's own bit1.
 #[test]
 fn multiio_status_never_reports_busy_even_when_open_bus_bit1_is_set() {
@@ -127,7 +127,7 @@ fn multiio_status_never_reports_busy_even_when_open_bus_bit1_is_set() {
     );
 }
 
-// Regression guard for mc-hpg: $E3FF bit0 (data-pending) must reflect queued
+// Regression guard: $E3FF bit0 (data-pending) must reflect queued
 // self-test response state, not float on raw open_bus — otherwise KBD_GETDATA's
 // poll (bios_multi.asm:326-338, AND #$01/BNE on bit0) times out even after the
 // $AA command was correctly armed.

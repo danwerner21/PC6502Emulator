@@ -1,8 +1,7 @@
-// Gate test for the video web frontend (pe-t6fr /
-// specifications/memory-mapped-video-investigation.md §7, M8): "assert
+// Gate test for the video web frontend. Assertions run
 // against the served bytes directly: write known content into VideoCard,
 // connect a test WS client (or fetch a snapshot endpoint), assert the
-// decoded pixel bytes at known offsets match the expected glyph bitmap" --
+// decoded pixel bytes at known offsets match the expected glyph bitmap --
 // no real browser is available in this sandbox, so every assertion here is
 // against bytes decoded from the server's actual wire output.
 //
@@ -129,8 +128,8 @@ fn encode_bmp_has_correct_header_and_pixel_data() {
 
 /// Bind an ephemeral local port and start the real HTTP/WS server, for
 /// end-to-end wire-format tests (not just calling decode_frame directly).
-/// The returned receiver is the CPU-loop side of the browser input channel
-/// (pe-ke69); it must stay alive for the duration of the test or `send` in
+/// The returned receiver is the CPU-loop side of the browser input channel.
+/// It must stay alive for the duration of the test or `send` in
 /// the server's WS reader thread would start erroring.
 fn start_test_server() -> (std::net::SocketAddr, Arc<Mutex<VideoCard>>, std::sync::mpsc::Receiver<HostInput>) {
     let (addr, shared, _audio, input_rx) = start_test_server_with_audio();
@@ -269,7 +268,7 @@ fn websocket_sends_a_new_frame_only_after_a_change() {
     assert_ne!(first, second, "the frame after a change must show it");
 }
 
-// pe-ke69: real keyboard input via the video server's WebSocket. A client
+// Real keyboard input via the video server's WebSocket. A client
 // (browser JS or, here, a real tungstenite client) sends raw PS/2 scancode
 // bytes as a binary WS message; the server's dedicated reader thread must
 // forward every byte, in order, for the CPU loop to drain into the

@@ -637,9 +637,9 @@ mod tests {
 
     // Mirrors wyrmhold's title_screen @settle bracket (wyrmhold.asm:55-63):
     // PHX / (X clobbered by callees) / PLX must restore X exactly. Before
-    // this bead, $DA/$FA fell through to the illegal-opcode 2-cycle-NOP
-    // wildcard, so PHX never pushed and PLX never restored -- this is
-    // pe-fa4g's bug 2, confirmed here directly against the CPU core with no
+    // these opcodes were added, $DA/$FA fell through to the illegal-opcode 2-cycle-NOP
+    // wildcard, so PHX never pushed and PLX never restored. Checked
+    // here directly against the CPU core with no
     // firmware/disk.img involved at all.
     #[test]
     fn phx_plx_round_trip_preserves_x_across_clobber() {

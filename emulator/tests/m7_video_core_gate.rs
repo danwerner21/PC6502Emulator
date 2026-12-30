@@ -1,5 +1,5 @@
-// Gate test for the memory-mapped video card core model (pe-t6fr /
-// specifications/memory-mapped-video-investigation.md §7, M7).
+// Gate test for the memory-mapped video card core model. Register
+// behavior is documented in Video_PROGRAMMERS_REFERENCE.md.
 //
 // Drives the bus directly (no ROM boot needed) the same way m2_mmu_gate.rs
 // does: configure a task's MMU map by hand, then read/write the resulting
@@ -12,7 +12,7 @@
 //   3. SPEEK/SPOKE-equivalent round-trip across all 8 banks ($F8-$FF), with
 //      no cross-bank aliasing.
 //   4. Two logical-window addressing (bios_video.asm's own $B convention vs.
-//      wyrmhold/speedscript's $A convention, investigation doc §3.3): same
+//      wyrmhold/speedscript's $A convention): same
 //      physical byte, reachable through either logical page.
 //   5. Character-generator upload protocol (wyrmhold/tiles.asm:18-19,61-88):
 //      $02 selects glyph + resets row to 0, $03 writes a row and advances.
@@ -102,7 +102,7 @@ fn speek_spoke_round_trips_across_all_eight_banks_without_aliasing() {
 
 #[test]
 fn same_physical_page_reachable_through_either_logical_window() {
-    // investigation doc §3.3: bios_video.asm always maps into logical $B;
+    // bios_video.asm always maps into logical $B;
     // every application-level direct-VRAM routine (speedscript, dbasic,
     // wyrmhold) instead maps into logical $A. Both must reach the same
     // physical bytes -- the video model must be addressed by physical page,
