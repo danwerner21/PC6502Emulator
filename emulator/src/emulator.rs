@@ -55,13 +55,83 @@ fn format_last_acia(byte: Option<u8>) -> String {
     }
 }
 
-/// Restores the terminal from raw mode when dropped, including during panic
-/// unwinding, so a crash never leaves the user's shell in raw mode.
-struct RawModeGuard;
+/// Holds the terminal in raw mode; restores it when dropped, including during
+/// panic unwinding, so a crash never leaves the user's shell in raw mode.
+struct RawModeGuard {
+    /// Console input mode from before raw mode, if Windows key translation
+    /// was turned on (see `win_console`).
+    #[cfg(windows)]
+    saved_mode: Option<u32>,
+}
+
+impl RawModeGuard {
+    /// Enter raw mode. Returns None if stdin isn't a real terminal.
+    fn enable() -> Option<Self> {
+        #[cfg(windows)]
+        let original = win_console::input_mode();
+        crossterm::terminal::enable_raw_mode().ok()?;
+        Some(RawModeGuard {
+            #[cfg(windows)]
+            saved_mode: original.filter(|_| win_console::enable_vt_input()),
+        })
+    }
+
+    /// True when the Windows console is translating keys to VT sequences.
+    fn windows_vt_input(&self) -> bool {
+        #[cfg(windows)]
+        return self.saved_mode.is_some();
+        #[cfg(not(windows))]
+        return false;
+    }
+}
 
 impl Drop for RawModeGuard {
     fn drop(&mut self) {
         let _ = crossterm::terminal::disable_raw_mode();
+        // disable_raw_mode only turns line input, echo and Ctrl-C handling
+        // back on; put back the exact mode the shell had.
+        #[cfg(windows)]
+        if let Some(mode) = self.saved_mode {
+            win_console::set_input_mode(mode);
+        }
+    }
+}
+
+/// Windows drops function, arrow and editing keys from byte reads unless the
+/// program asks for them as the VT escape sequences other terminals send.
+#[cfg(windows)]
+mod win_console {
+    use crossterm_winapi::{ConsoleMode, Handle};
+
+    const ENABLE_VIRTUAL_TERMINAL_INPUT: u32 = 0x0200;
+
+    fn console() -> Option<ConsoleMode> {
+        Handle::current_in_handle().ok().map(ConsoleMode::from)
+    }
+
+    pub fn input_mode() -> Option<u32> {
+        console()?.mode().ok()
+    }
+
+    pub fn set_input_mode(mode: u32) -> bool {
+        console().is_some_and(|c| c.set_mode(mode).is_ok())
+    }
+
+    /// Returns false on consoles without VT input (before Windows 10), which
+    /// keep working without the special keys.
+    pub fn enable_vt_input() -> bool {
+        input_mode().is_some_and(|mode| set_input_mode(mode | ENABLE_VIRTUAL_TERMINAL_INPUT))
+    }
+}
+
+/// Map a terminal byte to what the guest should receive. With VT input on,
+/// the Windows console sends DEL (7F) for Backspace instead of BS (08); turn
+/// it back into BS, since DOS/65 programs may treat DEL as "delete under the
+/// cursor". The Delete key is unaffected: it arrives as `ESC [3~`.
+fn translate_key(byte: u8, windows_vt_input: bool) -> u8 {
+    match byte {
+        0x7F if windows_vt_input => 0x08,
+        b => b,
     }
 }
 
@@ -275,9 +345,8 @@ impl Machine {
         // waiting for Enter, and turns off the terminal's own signal keys,
         // so Ctrl-C reaches the guest as a plain byte. If stdin isn't a real
         // TTY (e.g. piped input) this fails and we fall back to plain reads.
-        let _raw_mode_guard = crossterm::terminal::enable_raw_mode()
-            .ok()
-            .map(|_| RawModeGuard);
+        let raw_mode_guard = RawModeGuard::enable();
+        let windows_vt_input = raw_mode_guard.as_ref().is_some_and(RawModeGuard::windows_vt_input);
 
         let stdin_rx = spawn_stdin_reader();
 
@@ -360,7 +429,7 @@ impl Machine {
                     exit_requested = true;
                     break;
                 }
-                self.bus.acia_mut().inject_rx(b);
+                self.bus.acia_mut().inject_rx(translate_key(b, windows_vt_input));
             }
             if exit_requested {
                 eprint!("\r\n[PC6502 emulator: exit]\r\n");
@@ -428,5 +497,19 @@ impl Machine {
             total += self.step_one() as u64;
         }
         total
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::translate_key;
+
+    #[test]
+    fn windows_backspace_reaches_guest_as_bs() {
+        assert_eq!(translate_key(0x7F, true), 0x08);
+        assert_eq!(translate_key(0x7F, false), 0x7F);
+        for b in (0..=0xFF).filter(|&b| b != 0x7F) {
+            assert_eq!(translate_key(b, true), b);
+        }
     }
 }
