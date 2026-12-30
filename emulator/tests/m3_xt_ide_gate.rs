@@ -22,7 +22,7 @@ fn rom_hex_path() -> String {
 
 fn disk_image_path() -> String {
     std::env::var("PC6502_DISK_IMG").unwrap_or_else(|_| {
-        format!("{}/disk_image/disk.img", env!("CARGO_MANIFEST_DIR"))
+        format!("{}/../DOS65_6502PC.IMG", env!("CARGO_MANIFEST_DIR"))
     })
 }
 
@@ -169,7 +169,7 @@ fn m3_video_boot_and_60_sectors() {
 // REQ-M3-5: Real VIDEO ROM initializes UART and emits a serial banner before
 // the 60-sector load completes (before PC reaches $0800).
 //
-// Skips cleanly if rom.hex or disk.img are not present (env vars unset and
+// Skips cleanly if rom.hex or DOS65_6502PC.IMG are not present (env vars unset and
 // fallback paths missing).
 #[test]
 fn m3_real_rom_video_uart_banner() {
@@ -186,7 +186,7 @@ fn m3_real_rom_video_uart_banner() {
 
     let rom = Rom::load_hex(&rom_path, RomBank::Video)
         .expect("failed to load rom.hex for Video bank");
-    let disk = DiskImage::load(&disk_path).expect("failed to load disk.img");
+    let disk = DiskImage::load(&disk_path).expect("failed to load DOS65_6502PC.IMG");
 
     let mut machine = Machine::from_parts(Cpu::new(), Bus::new(&Config::default(), rom, Some(disk)));
     {

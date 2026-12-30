@@ -8,7 +8,7 @@
 //   3. physical $10000-$11FFF non-zero after task-1 copy via MMU task-1 map.
 //   4. stdout contains "DOS/65" then "A>".
 //   5. inject "A:\r"; echo appears; no hang.
-//   REQ-M4-3/4. Real boot with disk.img: far-call returns, SIM init completes, A> appears.
+//   REQ-M4-3/4. Real boot with DOS65_6502PC.IMG: far-call returns, SIM init completes, A> appears.
 
 use emulator::bus::Bus;
 use emulator::config::{Config, RomBank};
@@ -24,7 +24,7 @@ fn rom_hex_path() -> String {
 
 fn disk_image_path() -> String {
     std::env::var("PC6502_DISK_IMG").unwrap_or_else(|_| {
-        format!("{}/disk_image/disk.img", env!("CARGO_MANIFEST_DIR"))
+        format!("{}/../DOS65_6502PC.IMG", env!("CARGO_MANIFEST_DIR"))
     })
 }
 
@@ -268,14 +268,14 @@ fn m4_dos65_cold_boot_prompt() {
 }
 
 // REQ-M4-3 + REQ-M4-4: Full DOS/65 boot with real rom.hex (Video bank) and real
-// disk.img.  Verifies that the far-call dispatcher (REQ-M4-3) returned cleanly
+// DOS65_6502PC.IMG.  Verifies that the far-call dispatcher (REQ-M4-3) returned cleanly
 // and that the SIM cold-init loop (REQ-M4-4) completed without hanging.
 //
 // Observable evidence: physical $B800 non-zero (task-0 DOS main copied),
 // physical $10000 non-zero (task-1 driver copied), and "A>" appears in ACIA
 // output (DOS/65 is alive and serving the command prompt).
 //
-// Skips cleanly if rom.hex or disk.img are not present.
+// Skips cleanly if rom.hex or DOS65_6502PC.IMG are not present.
 #[test]
 fn m4_real_boot_far_call_and_sim_init() {
     let rom_path = rom_hex_path();
@@ -291,7 +291,7 @@ fn m4_real_boot_far_call_and_sim_init() {
 
     let rom = Rom::load_hex(&rom_path, RomBank::Video)
         .expect("failed to load rom.hex for Video bank");
-    let disk = DiskImage::load(&disk_path).expect("failed to load disk.img");
+    let disk = DiskImage::load(&disk_path).expect("failed to load DOS65_6502PC.IMG");
 
     let mut machine = Machine::from_parts(Cpu::new(), Bus::new(&Config::default(), rom, Some(disk)));
     {

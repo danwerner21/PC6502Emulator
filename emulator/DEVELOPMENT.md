@@ -31,8 +31,10 @@ cd emulator
 cargo test
 ```
 
-- The tests load `disk_image/rom.hex` and `disk_image/disk.img` from the
-  crate. `PC6502_ROM_HEX` and `PC6502_DISK_IMG` point them at other files.
+- The tests load `disk_image/rom.hex` and the `DOS65_6502PC.IMG` in the repo
+  root, the same image the emulator runs and the packages ship. They never
+  write to it.
+  `PC6502_ROM_HEX` and `PC6502_DISK_IMG` point them at other files.
   A missing file fails the test with its path.
 - `tests/m1` to `tests/m8` are the milestone gate tests: serial, MMU, XT-IDE,
   DOS/65 boot, disk I/O, RTC and config, video core, and the video front end.
@@ -40,7 +42,7 @@ cargo test
 - The M4 and M5 tests boot DOS/65 all the way; each takes 15 to 20 seconds.
 - `tests/config_load.rs` covers config parsing and path resolution, including
   a check that `config/default.toml` points at files that exist.
-- From a git worktree, `disk_image/` may be missing; set `PC6502_DISK_IMG`
+- If the image or ROM is somewhere else, set `PC6502_DISK_IMG`
   and `PC6502_ROM_HEX` to absolute paths.
 
 ## CI and releases

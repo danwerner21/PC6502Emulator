@@ -28,7 +28,7 @@ fn rom_hex_path() -> String {
 
 fn disk_image_path() -> String {
     std::env::var("PC6502_DISK_IMG").unwrap_or_else(|_| {
-        format!("{}/disk_image/disk.img", env!("CARGO_MANIFEST_DIR"))
+        format!("{}/../DOS65_6502PC.IMG", env!("CARGO_MANIFEST_DIR"))
     })
 }
 use emulator::rom::Rom;
@@ -267,7 +267,7 @@ fn boot_to_a_prompt() -> Option<Machine> {
 
     let rom = Rom::load_hex(&rom_path, RomBank::Video)
         .expect("failed to load rom.hex for Video bank");
-    let disk = DiskImage::load(&disk_path).expect("failed to load disk.img");
+    let disk = DiskImage::load(&disk_path).expect("failed to load DOS65_6502PC.IMG");
 
     let mut machine = Machine::from_parts(Cpu::new(), Bus::new(&Config::default(), rom, Some(disk)));
     {
@@ -306,7 +306,7 @@ fn boot_to_a_prompt() -> Option<Machine> {
 // beyond that boundary.  DOS/65 must handle the unknown drive gracefully and
 // return to the A> prompt.
 //
-// Skips cleanly if rom.hex or disk.img are not present.
+// Skips cleanly if rom.hex or DOS65_6502PC.IMG are not present.
 #[test]
 fn m5_drive_e_failure() {
     let Some(mut machine) = boot_to_a_prompt() else {
@@ -349,7 +349,7 @@ fn m5_drive_e_failure() {
 // a "no file" response rather than a populated listing.  That is the correct
 // observable behaviour for this disk image.
 //
-// Skips cleanly if rom.hex or disk.img are not present.
+// Skips cleanly if rom.hex or DOS65_6502PC.IMG are not present.
 #[test]
 fn m5_dir_listing() {
     let Some(mut machine) = boot_to_a_prompt() else {

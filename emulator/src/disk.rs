@@ -13,7 +13,7 @@ pub const BOOT_END_ADDR: u32 = 0x8000;
 /// `set_write_back`), every sector the guest writes is also written to the
 /// backing file at once, so saved files survive the emulator exiting -- as
 /// on the real CF card. Write-back is off by default so tests that load the
-/// repo's disk.img can never modify it.
+/// shipped DOS65_6502PC.IMG can never modify it.
 pub struct DiskImage {
     data: Vec<u8>,
     path: Option<String>,

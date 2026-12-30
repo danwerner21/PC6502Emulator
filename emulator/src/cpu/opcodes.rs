@@ -640,7 +640,7 @@ mod tests {
     // these opcodes were added, $DA/$FA fell through to the illegal-opcode 2-cycle-NOP
     // wildcard, so PHX never pushed and PLX never restored. Checked
     // here directly against the CPU core with no
-    // firmware/disk.img involved at all.
+    // firmware or disk image involved at all.
     #[test]
     fn phx_plx_round_trip_preserves_x_across_clobber() {
         let mut mem = Mem::new();
